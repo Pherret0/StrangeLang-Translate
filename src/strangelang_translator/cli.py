@@ -1,0 +1,130 @@
+"""Lightweight stdlib CLI for serving the Web Translator and managing offline caches."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time
+from pathlib import Path
+
+from strangelang_translator.runtime.kaikki_index import build_kaikki_sqlite_index
+from strangelang_translator.runtime.lexicon_cache import prebake_permissive_dictionaries
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    try:
+        import uvicorn
+    except ImportError:
+        print(
+            "Error: web dependencies are not installed. Install with: pip install strangelang-translator[web]",
+            file=sys.stderr,
+        )
+        return 1
+
+    if args.packs_dir:
+        os.environ["STRANGELANG_PACKS_DIR"] = str(args.packs_dir)
+    if args.kaikki_offline_db:
+        os.environ["KAIKKI_OFFLINE_DB"] = str(args.kaikki_offline_db)
+    if args.allow_pack_upload is not None:
+        os.environ["ALLOW_PACK_UPLOAD"] = "true" if args.allow_pack_upload else "false"
+    if args.pack_idle_ttl is not None:
+        os.environ["PACK_IDLE_TTL_SECONDS"] = str(args.pack_idle_ttl)
+    if args.static_dir:
+        os.environ["STRANGELANG_STATIC_DIR"] = str(args.static_dir)
+
+    from strangelang_translator.web.app import create_app
+
+    app = create_app()
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    return 0
+
+
+def _cmd_build_kaikki_index(args: argparse.Namespace) -> int:
+    in_path = Path(args.input)
+    if not in_path.exists():
+        print(f"Error: input Kaikki dump not found: {in_path}", file=sys.stderr)
+        return 1
+    out_path = Path(args.output)
+    interval = max(0, int(args.progress_every))
+    t0 = time.monotonic()
+    print(f"Scanning {in_path} -> {out_path} ...", flush=True)
+
+    def _on_progress(lines_read: int, entries_kept: int) -> None:
+        elapsed = time.monotonic() - t0
+        print(
+            f"  scanned {lines_read:,} lines ({entries_kept:,} English entries kept, {elapsed:.1f}s)...",
+            flush=True,
+        )
+
+    stats = build_kaikki_sqlite_index(
+        in_path,
+        out_path,
+        progress_callback=_on_progress if interval > 0 else None,
+        progress_interval=interval,
+    )
+    elapsed_total = time.monotonic() - t0
+    print(
+        f"Built Kaikki SQLite index -> {out_path} in {elapsed_total:.1f}s "
+        f"(lines={stats['lines_read']}, entries={stats['entries_written']}, "
+        f"ipa={stats['ipa_entries']}, meta={stats['meta_entries']})"
+    )
+    return 0
+
+
+def _cmd_prebake_dicts(args: argparse.Namespace) -> int:
+    cache_dir = Path(args.cache_dir) if args.cache_dir else None
+    files = prebake_permissive_dictionaries(cache_dir=cache_dir)
+    print(f"Pre-baked {len(files)} permissive dictionary cache files: {sorted(files.keys())}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="strangelang-translator",
+        description="StrangeLang Open-Source Web Translator & Offline Index CLI.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_serve = sub.add_parser("serve", help="Run the standalone StrangeLang Web Translator HTTP server.")
+    p_serve.add_argument("--host", default="127.0.0.1", help="Bind host (use 0.0.0.0 inside containers).")
+    p_serve.add_argument("--port", type=int, default=8000, help="Bind port (default 8000).")
+    p_serve.add_argument("--packs-dir", type=Path, default=None, help="Directory of server-hosted .slang packs.")
+    p_serve.add_argument("--kaikki-offline-db", type=Path, default=None, help="Optional compacted kaikki_en.sqlite DB.")
+    p_serve.add_argument(
+        "--allow-pack-upload",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Allow/disallow visitor ephemeral .slang uploads.",
+    )
+    p_serve.add_argument("--pack-idle-ttl", type=int, default=None, help="Ephemeral pack idle TTL in seconds.")
+    p_serve.add_argument("--static-dir", type=Path, default=None, help="Built frontend static directory.")
+    p_serve.set_defaults(func=_cmd_serve)
+
+    p_kaikki = sub.add_parser(
+        "build-kaikki-index",
+        help="Compact a streamed English/raw Kaikki .jsonl/.jsonl.gz dump into a small read-only SQLite index.",
+    )
+    p_kaikki.add_argument("--input", required=True, help="Path to raw-wiktextract-data or English Kaikki .jsonl/.jsonl.gz.")
+    p_kaikki.add_argument("--output", required=True, help="Output SQLite DB path (e.g. kaikki_en.sqlite).")
+    p_kaikki.add_argument(
+        "--progress-every",
+        type=int,
+        default=100_000,
+        help="Print scanning progress every N input lines (default 100000; 0 disables).",
+    )
+    p_kaikki.set_defaults(func=_cmd_build_kaikki_index)
+
+    p_bake = sub.add_parser(
+        "prebake-dicts",
+        help="Download permissive local dictionaries (Britfone, CMUdict, WordNet 3.0) for offline container builds.",
+    )
+    p_bake.add_argument("--cache-dir", default=None, help="Target cache directory.")
+    p_bake.set_defaults(func=_cmd_prebake_dicts)
+
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

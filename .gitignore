@@ -1,0 +1,25 @@
+# Python / virtualenvs
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# Frontend build artefacts
+frontend/node_modules/
+frontend/dist/
+
+# Local packs, caches & Wiktionary/Kaikki dumps (CC BY-SA 4.0 data should never be committed)
+/packs/
+/data/
+/demo_*/
+/scratch_*/
+*.slang
+!tests/fixtures/*.slang
+*.sqlite
+*.sqlite.tmp
+*.db
+*.jsonl
+*.jsonl.gz

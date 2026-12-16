@@ -1,0 +1,77 @@
+"""Pydantic HTTP request/response schemas for the standalone Web Translator (no gloss)."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from strangelang_translator.models.lexicon import LexicalRegister
+from strangelang_translator.pack.loader import DatasetLicencePolicy
+from strangelang_translator.translation.disambiguation import AmbiguityPrompt
+
+
+class TranslatorCapabilitiesResponse(BaseModel):
+    allow_pack_upload: bool
+    max_text_chars: int
+    max_file_upload_mb: int
+    max_pack_upload_mb: int
+    pack_idle_ttl_seconds: int
+    kaikki_offline_mounted: bool
+    live_kaikki_enabled: bool
+
+
+class LanguageSummary(BaseModel):
+    node_id: str
+    name: str
+    registers: list[LexicalRegister] = Field(default_factory=lambda: ["neutral"])
+
+
+class PackSummary(BaseModel):
+    pack_id: str
+    source: Literal["server", "ephemeral"]
+    filename: str
+    family_name: str
+    root_node_id: str
+    languages: list[LanguageSummary] = Field(default_factory=list)
+    dataset_licence_policy: DatasetLicencePolicy
+    licence_notice: str
+    datasets_used: list[dict[str, str]] = Field(default_factory=list)
+
+
+class PacksListResponse(BaseModel):
+    packs: list[PackSummary] = Field(default_factory=list)
+
+
+class TranslateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    pack_id: str
+    source_lang: str
+    target_lang: str
+    text: str
+    target_register: LexicalRegister | None = Field(default=None, alias="register")
+    disambiguation_mode: Literal["auto_review", "interactive"] = "auto_review"
+    manual_tags: dict[str, str] = Field(default_factory=dict)
+    include_ipa: bool = False
+
+
+class TranslateResponse(BaseModel):
+    status: Literal["complete", "needs_disambiguation"] = "complete"
+    text: str = ""
+    ipa: str | None = None
+    unresolved_prompts: list[AmbiguityPrompt] = Field(default_factory=list)
+    applied_tags: dict[str, str] = Field(default_factory=dict)
+    oov_borrowings: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    rate_limit_notice: str | None = None
+    rate_limited_words: list[str] = Field(default_factory=list)
+    sentence_count: int = 1
+    paragraph_count: int = 1
+    filename: str | None = None
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok"] = "ok"
+    version: str
+    server_packs_loaded: int

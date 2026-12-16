@@ -1,0 +1,2583 @@
+{
+  "domains": [
+    {
+      "id": "core_body",
+      "label": "Core Vocabulary & Body",
+      "description": "Anatomical terms, basic biological states, core descriptors, and low numerals."
+    },
+    {
+      "id": "kinship",
+      "label": "Kinship & Household",
+      "description": "Family relations, social ties, and domestic community."
+    },
+    {
+      "id": "nature",
+      "label": "Natural World & Wildlife",
+      "description": "Geography, weather, celestial bodies, flora, and wild fauna."
+    },
+    {
+      "id": "warfare",
+      "label": "Warfare & Martial",
+      "description": "Weapons, fortifications, combat, military ranks, and conflict."
+    },
+    {
+      "id": "governance_law",
+      "label": "Governance, Rank & Law",
+      "description": "Rulership, polities, justice, oaths, and civic administration."
+    },
+    {
+      "id": "religion",
+      "label": "Religion & Belief",
+      "description": "Sacred spaces, clergy, ritual, fate, and spiritual concepts."
+    },
+    {
+      "id": "trade_economy",
+      "label": "Trade, Commerce & Property",
+      "description": "Money, markets, exchange, debt, wealth, and labour."
+    },
+    {
+      "id": "cuisine_agriculture",
+      "label": "Cuisine & Agriculture",
+      "description": "Crops, livestock, cooking, food, and farming."
+    },
+    {
+      "id": "maritime",
+      "label": "Maritime & Navigation",
+      "description": "Ships, sailing, harbours, sea travel, and fishing."
+    },
+    {
+      "id": "arts_scholarship",
+      "label": "Arts, Learning & Discourse",
+      "description": "Writing, books, speech, music, medicine, and scholarship."
+    },
+    {
+      "id": "craft_tech",
+      "label": "Craft, Tools & Dwellings",
+      "description": "Tools, metals, textiles, architecture, and daily artefacts."
+    },
+    {
+      "id": "calendar_time",
+      "label": "Calendar & Time",
+      "description": "Months, weekdays, seasons, time units, and temporal adverbs."
+    },
+    {
+      "id": "emotion_cognition",
+      "label": "Emotion & Cognition",
+      "description": "Feelings, mental states, desires, and social attitudes."
+    },
+    {
+      "id": "action_motion",
+      "label": "General Actions & Motion",
+      "description": "Everyday movement, physical manipulation, and perception verbs."
+    },
+    {
+      "id": "function_grammar",
+      "label": "Function & Grammar",
+      "description": "Pronouns, determiners, adpositions, conjunctions, auxiliaries, and deictics."
+    }
+  ],
+  "concepts": {
+    "accept|VERB": [
+      "action_motion"
+    ],
+    "agree|VERB": [
+      "emotion_cognition"
+    ],
+    "air|NOUN": [
+      "nature"
+    ],
+    "alive|ADJ": [
+      "core_body"
+    ],
+    "allow|VERB": [
+      "action_motion"
+    ],
+    "always|ADV": [
+      "calendar_time"
+    ],
+    "and|CCONJ": [
+      "function_grammar"
+    ],
+    "angry|ADJ": [
+      "emotion_cognition"
+    ],
+    "animal|NOUN": [
+      "nature"
+    ],
+    "answer|NOUN": [
+      "arts_scholarship"
+    ],
+    "answer|VERB": [
+      "arts_scholarship"
+    ],
+    "appear|VERB": [
+      "action_motion"
+    ],
+    "apple|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "april|NOUN": [
+      "calendar_time"
+    ],
+    "arm|NOUN": [
+      "core_body"
+    ],
+    "arrive|VERB": [
+      "action_motion"
+    ],
+    "arrow|NOUN": [
+      "warfare"
+    ],
+    "ash|NOUN": [
+      "nature"
+    ],
+    "ask|VERB": [
+      "arts_scholarship"
+    ],
+    "attack|VERB": [
+      "warfare"
+    ],
+    "august|NOUN": [
+      "calendar_time"
+    ],
+    "avoid|VERB": [
+      "action_motion"
+    ],
+    "awake|VERB": [
+      "action_motion"
+    ],
+    "axe|NOUN": [
+      "craft_tech"
+    ],
+    "a|DET": [
+      "function_grammar"
+    ],
+    "back|NOUN": [
+      "core_body"
+    ],
+    "bad|ADJ": [
+      "core_body"
+    ],
+    "bag|NOUN": [
+      "craft_tech"
+    ],
+    "bake|VERB": [
+      "cuisine_agriculture"
+    ],
+    "bark|NOUN": [
+      "nature"
+    ],
+    "battle|NOUN": [
+      "warfare"
+    ],
+    "bear|NOUN": [
+      "nature"
+    ],
+    "beautiful|ADJ": [
+      "core_body"
+    ],
+    "become|VERB": [
+      "action_motion"
+    ],
+    "bed|NOUN": [
+      "craft_tech"
+    ],
+    "begin|VERB": [
+      "action_motion"
+    ],
+    "beg|VERB": [
+      "emotion_cognition"
+    ],
+    "believe|VERB": [
+      "emotion_cognition"
+    ],
+    "belly|NOUN": [
+      "core_body"
+    ],
+    "bell|NOUN": [
+      "craft_tech"
+    ],
+    "bend|VERB": [
+      "action_motion"
+    ],
+    "berry|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "be|VERB": [
+      "function_grammar"
+    ],
+    "big|ADJ": [
+      "core_body"
+    ],
+    "bind|VERB": [
+      "action_motion"
+    ],
+    "bird|NOUN": [
+      "nature"
+    ],
+    "bite|VERB": [
+      "action_motion"
+    ],
+    "bitter|ADJ": [
+      "cuisine_agriculture"
+    ],
+    "black|ADJ": [
+      "core_body"
+    ],
+    "bless|VERB": [
+      "religion"
+    ],
+    "blind|ADJ": [
+      "core_body"
+    ],
+    "blood|NOUN": [
+      "core_body"
+    ],
+    "blow|VERB": [
+      "action_motion"
+    ],
+    "blue|ADJ": [
+      "core_body"
+    ],
+    "boat|NOUN": [
+      "maritime"
+    ],
+    "body|NOUN": [
+      "core_body"
+    ],
+    "boil|VERB": [
+      "cuisine_agriculture"
+    ],
+    "bold|ADJ": [
+      "warfare"
+    ],
+    "bone|NOUN": [
+      "core_body"
+    ],
+    "book|NOUN": [
+      "arts_scholarship"
+    ],
+    "borrow|VERB": [
+      "trade_economy"
+    ],
+    "bow|NOUN": [
+      "warfare"
+    ],
+    "boy|NOUN": [
+      "kinship"
+    ],
+    "branch|NOUN": [
+      "nature"
+    ],
+    "brave|ADJ": [
+      "warfare"
+    ],
+    "bread|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "break|VERB": [
+      "action_motion"
+    ],
+    "breathe|VERB": [
+      "core_body"
+    ],
+    "bridge|NOUN": [
+      "craft_tech"
+    ],
+    "bright|ADJ": [
+      "core_body"
+    ],
+    "bring|VERB": [
+      "action_motion"
+    ],
+    "broad|ADJ": [
+      "core_body"
+    ],
+    "brother|NOUN": [
+      "kinship"
+    ],
+    "brown|ADJ": [
+      "core_body"
+    ],
+    "build|VERB": [
+      "craft_tech"
+    ],
+    "burn_up|VERB": [
+      "action_motion"
+    ],
+    "burn|VERB": [
+      "action_motion"
+    ],
+    "bury|VERB": [
+      "religion"
+    ],
+    "but|CCONJ": [
+      "function_grammar"
+    ],
+    "buy|VERB": [
+      "trade_economy"
+    ],
+    "call|VERB": [
+      "action_motion"
+    ],
+    "calm|ADJ": [
+      "emotion_cognition"
+    ],
+    "camp|NOUN": [
+      "warfare"
+    ],
+    "capture|VERB": [
+      "warfare"
+    ],
+    "care|VERB": [
+      "emotion_cognition"
+    ],
+    "carry|VERB": [
+      "action_motion"
+    ],
+    "carve|VERB": [
+      "craft_tech"
+    ],
+    "castle|NOUN": [
+      "warfare",
+      "craft_tech"
+    ],
+    "catch|VERB": [
+      "action_motion"
+    ],
+    "cat|NOUN": [
+      "nature"
+    ],
+    "cave|NOUN": [
+      "nature"
+    ],
+    "chair|NOUN": [
+      "craft_tech"
+    ],
+    "change|VERB": [
+      "action_motion"
+    ],
+    "chase|VERB": [
+      "action_motion"
+    ],
+    "cheek|NOUN": [
+      "core_body"
+    ],
+    "chest|NOUN": [
+      "core_body"
+    ],
+    "chicken|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "chief|NOUN": [
+      "governance_law"
+    ],
+    "child|NOUN": [
+      "kinship"
+    ],
+    "choose|VERB": [
+      "emotion_cognition"
+    ],
+    "circle|NOUN": [
+      "core_body"
+    ],
+    "city|NOUN": [
+      "governance_law"
+    ],
+    "claw|NOUN": [
+      "core_body"
+    ],
+    "clay|NOUN": [
+      "craft_tech"
+    ],
+    "clean|ADJ": [
+      "core_body"
+    ],
+    "clean|VERB": [
+      "action_motion"
+    ],
+    "clear|ADJ": [
+      "core_body"
+    ],
+    "clever|ADJ": [
+      "arts_scholarship"
+    ],
+    "climb|VERB": [
+      "action_motion"
+    ],
+    "close|ADJ": [
+      "core_body"
+    ],
+    "close|VERB": [
+      "action_motion"
+    ],
+    "cloud|NOUN": [
+      "nature"
+    ],
+    "coat|NOUN": [
+      "craft_tech"
+    ],
+    "coin|NOUN": [
+      "trade_economy"
+    ],
+    "cold|ADJ": [
+      "core_body"
+    ],
+    "colour|NOUN": [
+      "arts_scholarship"
+    ],
+    "come|VERB": [
+      "action_motion"
+    ],
+    "command|VERB": [
+      "governance_law"
+    ],
+    "complete|VERB": [
+      "action_motion"
+    ],
+    "cook|VERB": [
+      "cuisine_agriculture"
+    ],
+    "copper|NOUN": [
+      "craft_tech"
+    ],
+    "corn|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "correct|ADJ": [
+      "core_body"
+    ],
+    "country|NOUN": [
+      "governance_law"
+    ],
+    "count|VERB": [
+      "trade_economy"
+    ],
+    "cover|VERB": [
+      "action_motion"
+    ],
+    "cow|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "create|VERB": [
+      "craft_tech"
+    ],
+    "crown|NOUN": [
+      "governance_law"
+    ],
+    "cruel|ADJ": [
+      "emotion_cognition"
+    ],
+    "cry|VERB": [
+      "emotion_cognition"
+    ],
+    "cup|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "cut|VERB": [
+      "action_motion"
+    ],
+    "dance|NOUN": [
+      "arts_scholarship"
+    ],
+    "dance|VERB": [
+      "arts_scholarship"
+    ],
+    "dark|ADJ": [
+      "core_body"
+    ],
+    "daughter_in_law|NOUN": [
+      "kinship"
+    ],
+    "daughter|NOUN": [
+      "kinship"
+    ],
+    "dawn|NOUN": [
+      "calendar_time",
+      "nature"
+    ],
+    "day|NOUN": [
+      "calendar_time"
+    ],
+    "dead|ADJ": [
+      "core_body"
+    ],
+    "deaf|ADJ": [
+      "core_body"
+    ],
+    "death|NOUN": [
+      "core_body"
+    ],
+    "debt|NOUN": [
+      "trade_economy"
+    ],
+    "december|NOUN": [
+      "calendar_time"
+    ],
+    "decide|VERB": [
+      "emotion_cognition"
+    ],
+    "deep|ADJ": [
+      "core_body"
+    ],
+    "deer|NOUN": [
+      "nature"
+    ],
+    "defend|VERB": [
+      "warfare"
+    ],
+    "desert|NOUN": [
+      "nature"
+    ],
+    "desire|VERB": [
+      "emotion_cognition"
+    ],
+    "destroy|VERB": [
+      "warfare",
+      "action_motion"
+    ],
+    "dew|NOUN": [
+      "nature"
+    ],
+    "die|VERB": [
+      "core_body"
+    ],
+    "dig|VERB": [
+      "action_motion"
+    ],
+    "dirty|ADJ": [
+      "core_body"
+    ],
+    "divide|VERB": [
+      "trade_economy"
+    ],
+    "dog|NOUN": [
+      "nature"
+    ],
+    "door|NOUN": [
+      "craft_tech"
+    ],
+    "do|VERB": [
+      "action_motion"
+    ],
+    "draw|VERB": [
+      "action_motion"
+    ],
+    "dream|NOUN": [
+      "emotion_cognition"
+    ],
+    "dream|VERB": [
+      "emotion_cognition"
+    ],
+    "drink|VERB": [
+      "core_body"
+    ],
+    "drive|VERB": [
+      "action_motion"
+    ],
+    "drop|VERB": [
+      "action_motion"
+    ],
+    "dry|ADJ": [
+      "core_body"
+    ],
+    "dull|ADJ": [
+      "core_body"
+    ],
+    "dust|NOUN": [
+      "nature"
+    ],
+    "dwell|VERB": [
+      "action_motion"
+    ],
+    "eagle|NOUN": [
+      "nature"
+    ],
+    "earth|NOUN": [
+      "nature"
+    ],
+    "ear|NOUN": [
+      "core_body"
+    ],
+    "east|NOUN": [
+      "nature"
+    ],
+    "easy|ADJ": [
+      "core_body"
+    ],
+    "eat|VERB": [
+      "core_body"
+    ],
+    "edge|NOUN": [
+      "nature"
+    ],
+    "egg|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "elbow|NOUN": [
+      "core_body"
+    ],
+    "empty|ADJ": [
+      "core_body"
+    ],
+    "enemy|NOUN": [
+      "warfare"
+    ],
+    "enter|VERB": [
+      "action_motion"
+    ],
+    "escape|VERB": [
+      "warfare"
+    ],
+    "evening|NOUN": [
+      "calendar_time"
+    ],
+    "explain|VERB": [
+      "arts_scholarship"
+    ],
+    "eye|NOUN": [
+      "core_body"
+    ],
+    "face|NOUN": [
+      "core_body"
+    ],
+    "fair|ADJ": [
+      "core_body"
+    ],
+    "faith|NOUN": [
+      "religion"
+    ],
+    "fall|VERB": [
+      "action_motion"
+    ],
+    "false|ADJ": [
+      "core_body"
+    ],
+    "fame|NOUN": [
+      "governance_law"
+    ],
+    "family|NOUN": [
+      "kinship"
+    ],
+    "farm|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "far|ADJ": [
+      "core_body"
+    ],
+    "fast|ADJ": [
+      "core_body"
+    ],
+    "fate|NOUN": [
+      "religion"
+    ],
+    "father|NOUN": [
+      "kinship"
+    ],
+    "fat|ADJ": [
+      "core_body"
+    ],
+    "fear|NOUN": [
+      "emotion_cognition"
+    ],
+    "fear|VERB": [
+      "emotion_cognition"
+    ],
+    "feather|NOUN": [
+      "core_body"
+    ],
+    "february|NOUN": [
+      "calendar_time"
+    ],
+    "feed|VERB": [
+      "cuisine_agriculture"
+    ],
+    "feel|VERB": [
+      "emotion_cognition"
+    ],
+    "field|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "fight|VERB": [
+      "warfare"
+    ],
+    "fill|VERB": [
+      "action_motion"
+    ],
+    "find|VERB": [
+      "action_motion"
+    ],
+    "finger|NOUN": [
+      "core_body"
+    ],
+    "finish|VERB": [
+      "action_motion"
+    ],
+    "fire|NOUN": [
+      "nature"
+    ],
+    "fish|NOUN": [
+      "maritime",
+      "cuisine_agriculture"
+    ],
+    "flee|VERB": [
+      "warfare"
+    ],
+    "flesh|NOUN": [
+      "core_body"
+    ],
+    "flower|NOUN": [
+      "nature"
+    ],
+    "flow|VERB": [
+      "action_motion"
+    ],
+    "fly|VERB": [
+      "action_motion"
+    ],
+    "fog|NOUN": [
+      "nature"
+    ],
+    "follow|VERB": [
+      "action_motion"
+    ],
+    "food|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "foot|NOUN": [
+      "core_body"
+    ],
+    "forest|NOUN": [
+      "nature"
+    ],
+    "forget|VERB": [
+      "emotion_cognition"
+    ],
+    "forgive|VERB": [
+      "religion"
+    ],
+    "for|ADP": [
+      "function_grammar"
+    ],
+    "fox|NOUN": [
+      "nature"
+    ],
+    "freeze|VERB": [
+      "action_motion"
+    ],
+    "free|ADJ": [
+      "governance_law"
+    ],
+    "fresh|ADJ": [
+      "core_body"
+    ],
+    "friday|NOUN": [
+      "calendar_time"
+    ],
+    "friend|NOUN": [
+      "kinship"
+    ],
+    "from|ADP": [
+      "function_grammar"
+    ],
+    "frost|NOUN": [
+      "nature"
+    ],
+    "fruit|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "full|ADJ": [
+      "core_body"
+    ],
+    "garden|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "gate|NOUN": [
+      "governance_law"
+    ],
+    "gather|VERB": [
+      "action_motion"
+    ],
+    "gentle|ADJ": [
+      "emotion_cognition"
+    ],
+    "gift|NOUN": [
+      "trade_economy"
+    ],
+    "girl|NOUN": [
+      "kinship"
+    ],
+    "give_up|VERB": [
+      "action_motion"
+    ],
+    "give|VERB": [
+      "action_motion"
+    ],
+    "glad|ADJ": [
+      "emotion_cognition"
+    ],
+    "glass|NOUN": [
+      "craft_tech"
+    ],
+    "goat|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "god|NOUN": [
+      "religion"
+    ],
+    "golden|ADJ": [
+      "core_body"
+    ],
+    "gold|NOUN": [
+      "trade_economy",
+      "craft_tech"
+    ],
+    "good|ADJ": [
+      "core_body"
+    ],
+    "go|VERB": [
+      "action_motion"
+    ],
+    "grain|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "grasp|VERB": [
+      "action_motion"
+    ],
+    "grass|NOUN": [
+      "nature"
+    ],
+    "grave|NOUN": [
+      "religion"
+    ],
+    "great|ADJ": [
+      "core_body"
+    ],
+    "green|ADJ": [
+      "core_body"
+    ],
+    "grey|ADJ": [
+      "core_body"
+    ],
+    "ground|NOUN": [
+      "nature"
+    ],
+    "grow|VERB": [
+      "action_motion"
+    ],
+    "guard|VERB": [
+      "warfare"
+    ],
+    "guest|NOUN": [
+      "kinship"
+    ],
+    "guide|VERB": [
+      "action_motion"
+    ],
+    "hair|NOUN": [
+      "core_body"
+    ],
+    "hall|NOUN": [
+      "governance_law"
+    ],
+    "hammer|NOUN": [
+      "craft_tech"
+    ],
+    "hand|NOUN": [
+      "core_body"
+    ],
+    "happy|ADJ": [
+      "emotion_cognition"
+    ],
+    "harbour|NOUN": [
+      "maritime"
+    ],
+    "hard|ADJ": [
+      "core_body"
+    ],
+    "harvest|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "hate|VERB": [
+      "emotion_cognition"
+    ],
+    "hat|NOUN": [
+      "craft_tech"
+    ],
+    "have|VERB": [
+      "action_motion"
+    ],
+    "hawk|NOUN": [
+      "nature"
+    ],
+    "head|NOUN": [
+      "core_body"
+    ],
+    "health|NOUN": [
+      "core_body"
+    ],
+    "heal|VERB": [
+      "action_motion",
+      "arts_scholarship"
+    ],
+    "heart|NOUN": [
+      "core_body"
+    ],
+    "hear|VERB": [
+      "action_motion"
+    ],
+    "heat|NOUN": [
+      "nature"
+    ],
+    "heaven|NOUN": [
+      "religion"
+    ],
+    "heavy|ADJ": [
+      "core_body"
+    ],
+    "heel|NOUN": [
+      "core_body"
+    ],
+    "help|VERB": [
+      "action_motion"
+    ],
+    "here|ADV": [
+      "function_grammar"
+    ],
+    "he|PRON": [
+      "function_grammar"
+    ],
+    "hide|VERB": [
+      "action_motion"
+    ],
+    "high|ADJ": [
+      "core_body"
+    ],
+    "hill|NOUN": [
+      "nature"
+    ],
+    "hold|VERB": [
+      "action_motion"
+    ],
+    "hole|NOUN": [
+      "core_body"
+    ],
+    "home|NOUN": [
+      "kinship"
+    ],
+    "honest|ADJ": [
+      "governance_law"
+    ],
+    "honey|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "hope|VERB": [
+      "emotion_cognition"
+    ],
+    "horn|NOUN": [
+      "core_body"
+    ],
+    "horse|NOUN": [
+      "cuisine_agriculture",
+      "warfare",
+      "action_motion"
+    ],
+    "hot|ADJ": [
+      "core_body"
+    ],
+    "hound|NOUN": [
+      "nature"
+    ],
+    "hour|NOUN": [
+      "calendar_time"
+    ],
+    "house|NOUN": [
+      "craft_tech"
+    ],
+    "hunger|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "hungry|ADJ": [
+      "cuisine_agriculture"
+    ],
+    "hunt|VERB": [
+      "nature",
+      "warfare"
+    ],
+    "husband|NOUN": [
+      "kinship"
+    ],
+    "ice|NOUN": [
+      "nature"
+    ],
+    "idea|NOUN": [
+      "arts_scholarship"
+    ],
+    "ill|ADJ": [
+      "core_body"
+    ],
+    "important|ADJ": [
+      "governance_law"
+    ],
+    "in|ADP": [
+      "function_grammar"
+    ],
+    "iron|NOUN": [
+      "craft_tech"
+    ],
+    "island|NOUN": [
+      "maritime",
+      "nature"
+    ],
+    "it|PRON": [
+      "function_grammar"
+    ],
+    "i|PRON": [
+      "function_grammar"
+    ],
+    "january|NOUN": [
+      "calendar_time"
+    ],
+    "join|VERB": [
+      "action_motion"
+    ],
+    "joy|NOUN": [
+      "emotion_cognition"
+    ],
+    "judge|NOUN": [
+      "governance_law"
+    ],
+    "judge|VERB": [
+      "governance_law"
+    ],
+    "july|NOUN": [
+      "calendar_time"
+    ],
+    "jump|VERB": [
+      "action_motion"
+    ],
+    "june|NOUN": [
+      "calendar_time"
+    ],
+    "keep|VERB": [
+      "action_motion"
+    ],
+    "key|NOUN": [
+      "craft_tech"
+    ],
+    "kill|VERB": [
+      "warfare"
+    ],
+    "kind|ADJ": [
+      "emotion_cognition"
+    ],
+    "king|NOUN": [
+      "governance_law",
+      "warfare"
+    ],
+    "kiss|NOUN": [
+      "action_motion"
+    ],
+    "kiss|VERB": [
+      "action_motion"
+    ],
+    "knee|NOUN": [
+      "core_body"
+    ],
+    "knife|NOUN": [
+      "craft_tech"
+    ],
+    "knight|NOUN": [
+      "warfare",
+      "governance_law"
+    ],
+    "know|VERB": [
+      "arts_scholarship"
+    ],
+    "lake|NOUN": [
+      "nature"
+    ],
+    "lamb|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "lame|ADJ": [
+      "core_body"
+    ],
+    "lamp|NOUN": [
+      "craft_tech"
+    ],
+    "land|NOUN": [
+      "governance_law"
+    ],
+    "language|NOUN": [
+      "arts_scholarship"
+    ],
+    "large|ADJ": [
+      "core_body"
+    ],
+    "last|ADJ": [
+      "calendar_time"
+    ],
+    "late|ADJ": [
+      "calendar_time"
+    ],
+    "laugh|VERB": [
+      "emotion_cognition"
+    ],
+    "law|NOUN": [
+      "governance_law"
+    ],
+    "lead|VERB": [
+      "governance_law"
+    ],
+    "leaf|NOUN": [
+      "nature"
+    ],
+    "learn|VERB": [
+      "arts_scholarship"
+    ],
+    "leave|VERB": [
+      "action_motion"
+    ],
+    "leg|NOUN": [
+      "core_body"
+    ],
+    "lend|VERB": [
+      "trade_economy"
+    ],
+    "letter|NOUN": [
+      "arts_scholarship"
+    ],
+    "lie|VERB": [
+      "action_motion"
+    ],
+    "life|NOUN": [
+      "core_body"
+    ],
+    "lift|VERB": [
+      "action_motion"
+    ],
+    "lightning|NOUN": [
+      "nature"
+    ],
+    "light|ADJ": [
+      "core_body"
+    ],
+    "light|NOUN": [
+      "nature"
+    ],
+    "light|VERB": [
+      "action_motion"
+    ],
+    "lion|NOUN": [
+      "nature"
+    ],
+    "lip|NOUN": [
+      "core_body"
+    ],
+    "listen|VERB": [
+      "action_motion"
+    ],
+    "little|ADJ": [
+      "core_body"
+    ],
+    "live|VERB": [
+      "action_motion"
+    ],
+    "long|ADJ": [
+      "core_body"
+    ],
+    "look_after|VERB": [
+      "action_motion"
+    ],
+    "look_up|VERB": [
+      "action_motion"
+    ],
+    "look|VERB": [
+      "action_motion"
+    ],
+    "lose|VERB": [
+      "action_motion"
+    ],
+    "loud|ADJ": [
+      "core_body"
+    ],
+    "love|NOUN": [
+      "emotion_cognition"
+    ],
+    "love|VERB": [
+      "emotion_cognition"
+    ],
+    "low|ADJ": [
+      "core_body"
+    ],
+    "luck|NOUN": [
+      "emotion_cognition"
+    ],
+    "make|VERB": [
+      "action_motion"
+    ],
+    "man|NOUN": [
+      "kinship"
+    ],
+    "march|NOUN": [
+      "calendar_time"
+    ],
+    "march|VERB": [
+      "warfare"
+    ],
+    "market|NOUN": [
+      "trade_economy"
+    ],
+    "master|NOUN": [
+      "governance_law"
+    ],
+    "may|NOUN": [
+      "calendar_time"
+    ],
+    "measure|VERB": [
+      "trade_economy"
+    ],
+    "meat|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "medicine|NOUN": [
+      "arts_scholarship"
+    ],
+    "meet|VERB": [
+      "action_motion"
+    ],
+    "melt|VERB": [
+      "action_motion"
+    ],
+    "memory|NOUN": [
+      "arts_scholarship"
+    ],
+    "mend|VERB": [
+      "craft_tech"
+    ],
+    "metal|NOUN": [
+      "craft_tech"
+    ],
+    "milk|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "mind|NOUN": [
+      "emotion_cognition"
+    ],
+    "mirror|NOUN": [
+      "craft_tech"
+    ],
+    "mist|NOUN": [
+      "nature"
+    ],
+    "mix|VERB": [
+      "action_motion"
+    ],
+    "monday|NOUN": [
+      "calendar_time"
+    ],
+    "money|NOUN": [
+      "trade_economy"
+    ],
+    "month|NOUN": [
+      "calendar_time"
+    ],
+    "moon|NOUN": [
+      "nature"
+    ],
+    "morning|NOUN": [
+      "calendar_time"
+    ],
+    "moss|NOUN": [
+      "nature"
+    ],
+    "mother|NOUN": [
+      "kinship"
+    ],
+    "mountain|NOUN": [
+      "nature"
+    ],
+    "mouse|NOUN": [
+      "nature"
+    ],
+    "mouth|NOUN": [
+      "core_body"
+    ],
+    "move|VERB": [
+      "action_motion"
+    ],
+    "music|NOUN": [
+      "arts_scholarship"
+    ],
+    "nail|NOUN": [
+      "core_body"
+    ],
+    "name|NOUN": [
+      "arts_scholarship"
+    ],
+    "name|VERB": [
+      "arts_scholarship"
+    ],
+    "narrow|ADJ": [
+      "core_body"
+    ],
+    "near|ADJ": [
+      "core_body"
+    ],
+    "neck|NOUN": [
+      "core_body"
+    ],
+    "needle|NOUN": [
+      "craft_tech"
+    ],
+    "neighbour|NOUN": [
+      "kinship"
+    ],
+    "nest|NOUN": [
+      "nature"
+    ],
+    "net|NOUN": [
+      "maritime"
+    ],
+    "never|ADV": [
+      "calendar_time"
+    ],
+    "new|ADJ": [
+      "core_body"
+    ],
+    "night|NOUN": [
+      "calendar_time",
+      "nature"
+    ],
+    "noble|ADJ": [
+      "governance_law"
+    ],
+    "noise|NOUN": [
+      "arts_scholarship"
+    ],
+    "north|NOUN": [
+      "nature"
+    ],
+    "nose|NOUN": [
+      "core_body"
+    ],
+    "not|PART": [
+      "function_grammar"
+    ],
+    "november|NOUN": [
+      "calendar_time"
+    ],
+    "now|ADV": [
+      "calendar_time"
+    ],
+    "number|NOUN": [
+      "arts_scholarship"
+    ],
+    "oak|NOUN": [
+      "nature"
+    ],
+    "oath|NOUN": [
+      "governance_law"
+    ],
+    "obey|VERB": [
+      "governance_law"
+    ],
+    "ocean|NOUN": [
+      "maritime"
+    ],
+    "october|NOUN": [
+      "calendar_time"
+    ],
+    "offer|VERB": [
+      "action_motion"
+    ],
+    "of|ADP": [
+      "function_grammar"
+    ],
+    "oil|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "old|ADJ": [
+      "core_body"
+    ],
+    "one|NUM": [
+      "core_body"
+    ],
+    "on|ADP": [
+      "function_grammar"
+    ],
+    "open|VERB": [
+      "action_motion"
+    ],
+    "order|NOUN": [
+      "governance_law"
+    ],
+    "order|VERB": [
+      "governance_law"
+    ],
+    "or|CCONJ": [
+      "function_grammar"
+    ],
+    "owl|NOUN": [
+      "nature"
+    ],
+    "ox|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "paint|VERB": [
+      "arts_scholarship"
+    ],
+    "pain|NOUN": [
+      "core_body"
+    ],
+    "palace|NOUN": [
+      "governance_law"
+    ],
+    "pale|ADJ": [
+      "core_body"
+    ],
+    "path|NOUN": [
+      "craft_tech"
+    ],
+    "pay|VERB": [
+      "trade_economy"
+    ],
+    "peace|NOUN": [
+      "governance_law"
+    ],
+    "peak|NOUN": [
+      "nature"
+    ],
+    "people|NOUN": [
+      "kinship"
+    ],
+    "person|NOUN": [
+      "kinship"
+    ],
+    "pick_up|VERB": [
+      "action_motion"
+    ],
+    "pig|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "pillar|NOUN": [
+      "craft_tech"
+    ],
+    "place|NOUN": [
+      "action_motion"
+    ],
+    "place|VERB": [
+      "action_motion"
+    ],
+    "plant|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "plant|VERB": [
+      "cuisine_agriculture"
+    ],
+    "plate|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "play|VERB": [
+      "action_motion"
+    ],
+    "plough|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "poem|NOUN": [
+      "arts_scholarship"
+    ],
+    "poison|NOUN": [
+      "cuisine_agriculture",
+      "warfare"
+    ],
+    "pond|NOUN": [
+      "nature"
+    ],
+    "poor|ADJ": [
+      "trade_economy"
+    ],
+    "pot|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "pour|VERB": [
+      "action_motion"
+    ],
+    "power|NOUN": [
+      "governance_law"
+    ],
+    "praise|VERB": [
+      "action_motion"
+    ],
+    "prayer|NOUN": [
+      "religion"
+    ],
+    "pray|VERB": [
+      "religion"
+    ],
+    "price|NOUN": [
+      "trade_economy"
+    ],
+    "priest|NOUN": [
+      "religion"
+    ],
+    "prince|NOUN": [
+      "governance_law"
+    ],
+    "prison|NOUN": [
+      "governance_law"
+    ],
+    "promise|NOUN": [
+      "governance_law"
+    ],
+    "promise|VERB": [
+      "governance_law"
+    ],
+    "protect|VERB": [
+      "warfare"
+    ],
+    "proud|ADJ": [
+      "emotion_cognition"
+    ],
+    "pull|VERB": [
+      "action_motion"
+    ],
+    "pure|ADJ": [
+      "core_body"
+    ],
+    "push|VERB": [
+      "action_motion"
+    ],
+    "put_on|VERB": [
+      "action_motion"
+    ],
+    "put|VERB": [
+      "action_motion"
+    ],
+    "queen|NOUN": [
+      "governance_law"
+    ],
+    "question|NOUN": [
+      "arts_scholarship"
+    ],
+    "quickly|ADV": [
+      "action_motion"
+    ],
+    "quiet|ADJ": [
+      "emotion_cognition"
+    ],
+    "rabbit|NOUN": [
+      "nature"
+    ],
+    "rain|NOUN": [
+      "nature"
+    ],
+    "rain|VERB": [
+      "nature"
+    ],
+    "raise|VERB": [
+      "action_motion"
+    ],
+    "raven|NOUN": [
+      "nature"
+    ],
+    "raw|ADJ": [
+      "cuisine_agriculture"
+    ],
+    "reach|VERB": [
+      "action_motion"
+    ],
+    "read|VERB": [
+      "arts_scholarship"
+    ],
+    "reason|NOUN": [
+      "arts_scholarship"
+    ],
+    "receive|VERB": [
+      "action_motion"
+    ],
+    "red|ADJ": [
+      "core_body"
+    ],
+    "remember|VERB": [
+      "action_motion"
+    ],
+    "repair|VERB": [
+      "craft_tech"
+    ],
+    "reply|VERB": [
+      "arts_scholarship"
+    ],
+    "respect|VERB": [
+      "emotion_cognition"
+    ],
+    "rest|VERB": [
+      "action_motion"
+    ],
+    "return|VERB": [
+      "action_motion"
+    ],
+    "rich|ADJ": [
+      "trade_economy"
+    ],
+    "ride|VERB": [
+      "action_motion"
+    ],
+    "right|ADJ": [
+      "governance_law"
+    ],
+    "ring|NOUN": [
+      "craft_tech"
+    ],
+    "ripe|ADJ": [
+      "cuisine_agriculture"
+    ],
+    "rise|VERB": [
+      "action_motion"
+    ],
+    "river|NOUN": [
+      "nature"
+    ],
+    "road|NOUN": [
+      "craft_tech"
+    ],
+    "roof|NOUN": [
+      "craft_tech"
+    ],
+    "room|NOUN": [
+      "craft_tech"
+    ],
+    "root|NOUN": [
+      "nature"
+    ],
+    "rope|NOUN": [
+      "maritime",
+      "craft_tech"
+    ],
+    "rose|NOUN": [
+      "nature"
+    ],
+    "rough|ADJ": [
+      "core_body"
+    ],
+    "round|ADJ": [
+      "core_body"
+    ],
+    "ruler|NOUN": [
+      "governance_law"
+    ],
+    "rule|NOUN": [
+      "governance_law"
+    ],
+    "rule|VERB": [
+      "governance_law"
+    ],
+    "run_into|VERB": [
+      "action_motion"
+    ],
+    "run|VERB": [
+      "action_motion"
+    ],
+    "sad|ADJ": [
+      "emotion_cognition"
+    ],
+    "safe|ADJ": [
+      "core_body"
+    ],
+    "sail|NOUN": [
+      "maritime"
+    ],
+    "sail|VERB": [
+      "maritime"
+    ],
+    "salt|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "sand|NOUN": [
+      "nature"
+    ],
+    "satisfied|ADJ": [
+      "emotion_cognition"
+    ],
+    "saturday|NOUN": [
+      "calendar_time"
+    ],
+    "save|VERB": [
+      "action_motion"
+    ],
+    "say|VERB": [
+      "action_motion"
+    ],
+    "school|NOUN": [
+      "arts_scholarship"
+    ],
+    "scratch|VERB": [
+      "action_motion"
+    ],
+    "search|VERB": [
+      "action_motion"
+    ],
+    "season|NOUN": [
+      "calendar_time"
+    ],
+    "seat|NOUN": [
+      "craft_tech"
+    ],
+    "sea|NOUN": [
+      "maritime"
+    ],
+    "secret|NOUN": [
+      "governance_law"
+    ],
+    "seed|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "seek|VERB": [
+      "action_motion"
+    ],
+    "see|VERB": [
+      "action_motion"
+    ],
+    "seize|VERB": [
+      "action_motion"
+    ],
+    "sell|VERB": [
+      "trade_economy"
+    ],
+    "send|VERB": [
+      "action_motion"
+    ],
+    "september|NOUN": [
+      "calendar_time"
+    ],
+    "servant|NOUN": [
+      "governance_law"
+    ],
+    "serve|VERB": [
+      "governance_law"
+    ],
+    "set_up|VERB": [
+      "action_motion"
+    ],
+    "sew|VERB": [
+      "craft_tech"
+    ],
+    "shade|NOUN": [
+      "nature"
+    ],
+    "shadow|NOUN": [
+      "nature"
+    ],
+    "shake|VERB": [
+      "action_motion"
+    ],
+    "share|VERB": [
+      "trade_economy"
+    ],
+    "sharp|ADJ": [
+      "core_body"
+    ],
+    "sheep|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "she|PRON": [
+      "function_grammar"
+    ],
+    "shield|NOUN": [
+      "warfare"
+    ],
+    "shine|VERB": [
+      "action_motion"
+    ],
+    "ship|NOUN": [
+      "maritime"
+    ],
+    "shoe|NOUN": [
+      "craft_tech"
+    ],
+    "shoot|VERB": [
+      "warfare"
+    ],
+    "shore|NOUN": [
+      "maritime"
+    ],
+    "short|ADJ": [
+      "core_body"
+    ],
+    "shoulder|NOUN": [
+      "core_body"
+    ],
+    "shout|VERB": [
+      "action_motion"
+    ],
+    "show|VERB": [
+      "action_motion"
+    ],
+    "shut|VERB": [
+      "action_motion"
+    ],
+    "sick|ADJ": [
+      "core_body"
+    ],
+    "sign|NOUN": [
+      "arts_scholarship"
+    ],
+    "silent|ADJ": [
+      "core_body"
+    ],
+    "silver|NOUN": [
+      "trade_economy",
+      "craft_tech"
+    ],
+    "sing|VERB": [
+      "arts_scholarship"
+    ],
+    "sister|NOUN": [
+      "kinship"
+    ],
+    "sit_down|VERB": [
+      "action_motion"
+    ],
+    "sit|VERB": [
+      "action_motion"
+    ],
+    "skin|NOUN": [
+      "core_body"
+    ],
+    "sky|NOUN": [
+      "nature"
+    ],
+    "slave|NOUN": [
+      "governance_law"
+    ],
+    "sleep|VERB": [
+      "core_body"
+    ],
+    "slow|ADJ": [
+      "core_body"
+    ],
+    "small|ADJ": [
+      "core_body"
+    ],
+    "smile|VERB": [
+      "emotion_cognition"
+    ],
+    "smoke|NOUN": [
+      "nature"
+    ],
+    "smooth|ADJ": [
+      "core_body"
+    ],
+    "snake|NOUN": [
+      "nature"
+    ],
+    "snow|NOUN": [
+      "nature"
+    ],
+    "snow|VERB": [
+      "nature"
+    ],
+    "soft|ADJ": [
+      "core_body"
+    ],
+    "soldier|NOUN": [
+      "warfare"
+    ],
+    "song|NOUN": [
+      "arts_scholarship"
+    ],
+    "son|NOUN": [
+      "kinship"
+    ],
+    "soul|NOUN": [
+      "religion"
+    ],
+    "sound|NOUN": [
+      "arts_scholarship"
+    ],
+    "sour|ADJ": [
+      "cuisine_agriculture"
+    ],
+    "south|NOUN": [
+      "nature"
+    ],
+    "sow|VERB": [
+      "cuisine_agriculture"
+    ],
+    "speak|VERB": [
+      "action_motion"
+    ],
+    "spear|NOUN": [
+      "warfare"
+    ],
+    "spider|NOUN": [
+      "nature"
+    ],
+    "spin|VERB": [
+      "craft_tech"
+    ],
+    "spirit|NOUN": [
+      "religion"
+    ],
+    "spring|NOUN": [
+      "calendar_time"
+    ],
+    "staff|NOUN": [
+      "craft_tech"
+    ],
+    "stand_up|VERB": [
+      "action_motion"
+    ],
+    "stand|VERB": [
+      "action_motion"
+    ],
+    "star|NOUN": [
+      "nature"
+    ],
+    "stay|VERB": [
+      "action_motion"
+    ],
+    "steal|VERB": [
+      "trade_economy"
+    ],
+    "step|NOUN": [
+      "action_motion"
+    ],
+    "stick|NOUN": [
+      "craft_tech"
+    ],
+    "stone|NOUN": [
+      "nature"
+    ],
+    "storm|NOUN": [
+      "nature"
+    ],
+    "story|NOUN": [
+      "arts_scholarship"
+    ],
+    "straight|ADJ": [
+      "core_body"
+    ],
+    "stranger|NOUN": [
+      "kinship"
+    ],
+    "strange|ADJ": [
+      "core_body"
+    ],
+    "stream|NOUN": [
+      "nature"
+    ],
+    "street|NOUN": [
+      "craft_tech"
+    ],
+    "strength|NOUN": [
+      "warfare"
+    ],
+    "strike|VERB": [
+      "warfare"
+    ],
+    "strong|ADJ": [
+      "warfare"
+    ],
+    "study|VERB": [
+      "arts_scholarship"
+    ],
+    "summer|NOUN": [
+      "calendar_time"
+    ],
+    "sunday|NOUN": [
+      "calendar_time"
+    ],
+    "sun|NOUN": [
+      "nature"
+    ],
+    "swan|NOUN": [
+      "nature"
+    ],
+    "sweet|ADJ": [
+      "cuisine_agriculture"
+    ],
+    "swim|VERB": [
+      "maritime"
+    ],
+    "sword|NOUN": [
+      "warfare"
+    ],
+    "table|NOUN": [
+      "craft_tech"
+    ],
+    "tail|NOUN": [
+      "core_body"
+    ],
+    "take_off|VERB": [
+      "action_motion"
+    ],
+    "take|VERB": [
+      "action_motion"
+    ],
+    "tall|ADJ": [
+      "core_body"
+    ],
+    "teach|VERB": [
+      "arts_scholarship"
+    ],
+    "tear|NOUN": [
+      "core_body"
+    ],
+    "tear|VERB": [
+      "action_motion"
+    ],
+    "tell|VERB": [
+      "action_motion"
+    ],
+    "temple|NOUN": [
+      "religion",
+      "craft_tech"
+    ],
+    "thank|VERB": [
+      "emotion_cognition"
+    ],
+    "that|DET": [
+      "function_grammar"
+    ],
+    "then|ADV": [
+      "calendar_time"
+    ],
+    "there|ADV": [
+      "function_grammar"
+    ],
+    "they|PRON": [
+      "function_grammar"
+    ],
+    "the|DET": [
+      "function_grammar"
+    ],
+    "thick|ADJ": [
+      "core_body"
+    ],
+    "thief|NOUN": [
+      "trade_economy"
+    ],
+    "think|VERB": [
+      "emotion_cognition"
+    ],
+    "thin|ADJ": [
+      "core_body"
+    ],
+    "this|DET": [
+      "function_grammar"
+    ],
+    "thorn|NOUN": [
+      "nature"
+    ],
+    "thought|NOUN": [
+      "arts_scholarship"
+    ],
+    "thread|NOUN": [
+      "craft_tech"
+    ],
+    "three|NUM": [
+      "core_body"
+    ],
+    "throat|NOUN": [
+      "core_body"
+    ],
+    "throw|VERB": [
+      "action_motion"
+    ],
+    "thunder|NOUN": [
+      "nature"
+    ],
+    "thursday|NOUN": [
+      "calendar_time"
+    ],
+    "tie|VERB": [
+      "action_motion"
+    ],
+    "time|NOUN": [
+      "calendar_time"
+    ],
+    "toe|NOUN": [
+      "core_body"
+    ],
+    "tongue|NOUN": [
+      "core_body"
+    ],
+    "tooth|NOUN": [
+      "core_body"
+    ],
+    "top|NOUN": [
+      "core_body"
+    ],
+    "touch|VERB": [
+      "action_motion"
+    ],
+    "tower|NOUN": [
+      "warfare",
+      "craft_tech"
+    ],
+    "town|NOUN": [
+      "governance_law"
+    ],
+    "to|ADP": [
+      "function_grammar"
+    ],
+    "trail|NOUN": [
+      "craft_tech"
+    ],
+    "travel|VERB": [
+      "action_motion"
+    ],
+    "treasure|NOUN": [
+      "trade_economy"
+    ],
+    "tree|NOUN": [
+      "nature"
+    ],
+    "tribe|NOUN": [
+      "kinship"
+    ],
+    "true|ADJ": [
+      "governance_law"
+    ],
+    "trust|VERB": [
+      "emotion_cognition"
+    ],
+    "truth|NOUN": [
+      "governance_law"
+    ],
+    "tuesday|NOUN": [
+      "calendar_time"
+    ],
+    "turn_on|VERB": [
+      "action_motion"
+    ],
+    "turn|VERB": [
+      "action_motion"
+    ],
+    "two|NUM": [
+      "core_body"
+    ],
+    "understand|VERB": [
+      "arts_scholarship"
+    ],
+    "under|ADV": [
+      "function_grammar"
+    ],
+    "valley|NOUN": [
+      "nature"
+    ],
+    "vessel|NOUN": [
+      "maritime"
+    ],
+    "victory|NOUN": [
+      "warfare"
+    ],
+    "village|NOUN": [
+      "governance_law"
+    ],
+    "vine|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "visit|VERB": [
+      "action_motion"
+    ],
+    "voice|NOUN": [
+      "arts_scholarship"
+    ],
+    "wait|VERB": [
+      "action_motion"
+    ],
+    "wake_up|VERB": [
+      "action_motion"
+    ],
+    "walk|VERB": [
+      "action_motion"
+    ],
+    "wall|NOUN": [
+      "craft_tech"
+    ],
+    "want|VERB": [
+      "emotion_cognition"
+    ],
+    "warm|ADJ": [
+      "core_body"
+    ],
+    "warrior|NOUN": [
+      "warfare"
+    ],
+    "war|NOUN": [
+      "warfare"
+    ],
+    "wash|VERB": [
+      "action_motion"
+    ],
+    "watch|VERB": [
+      "action_motion"
+    ],
+    "water|NOUN": [
+      "nature"
+    ],
+    "wave|NOUN": [
+      "maritime"
+    ],
+    "way|NOUN": [
+      "craft_tech"
+    ],
+    "weak|ADJ": [
+      "core_body"
+    ],
+    "wealth|NOUN": [
+      "trade_economy"
+    ],
+    "weapon|NOUN": [
+      "warfare"
+    ],
+    "wear|VERB": [
+      "action_motion"
+    ],
+    "weather|NOUN": [
+      "nature"
+    ],
+    "weave|VERB": [
+      "craft_tech"
+    ],
+    "wednesday|NOUN": [
+      "calendar_time"
+    ],
+    "week|NOUN": [
+      "calendar_time"
+    ],
+    "weep|VERB": [
+      "emotion_cognition"
+    ],
+    "well|ADV": [
+      "function_grammar"
+    ],
+    "well|NOUN": [
+      "cuisine_agriculture"
+    ],
+    "west|NOUN": [
+      "nature"
+    ],
+    "wet|ADJ": [
+      "core_body"
+    ],
+    "we|PRON": [
+      "function_grammar"
+    ],
+    "wheel|NOUN": [
+      "craft_tech"
+    ],
+    "white|ADJ": [
+      "core_body"
+    ],
+    "wide|ADJ": [
+      "core_body"
+    ],
+    "wife|NOUN": [
+      "kinship"
+    ],
+    "wild|ADJ": [
+      "core_body"
+    ],
+    "will|AUX": [
+      "function_grammar"
+    ],
+    "wind|NOUN": [
+      "nature",
+      "maritime"
+    ],
+    "wing|NOUN": [
+      "core_body"
+    ],
+    "winter|NOUN": [
+      "calendar_time"
+    ],
+    "win|VERB": [
+      "warfare"
+    ],
+    "wisdom|NOUN": [
+      "arts_scholarship"
+    ],
+    "wise|ADJ": [
+      "arts_scholarship"
+    ],
+    "wish|NOUN": [
+      "emotion_cognition"
+    ],
+    "wish|VERB": [
+      "emotion_cognition"
+    ],
+    "witch|NOUN": [
+      "religion"
+    ],
+    "with|ADP": [
+      "function_grammar"
+    ],
+    "wolf|NOUN": [
+      "nature"
+    ],
+    "womanhood|NOUN": [
+      "kinship"
+    ],
+    "woman|NOUN": [
+      "kinship"
+    ],
+    "wonder|NOUN": [
+      "religion"
+    ],
+    "wood|NOUN": [
+      "nature"
+    ],
+    "wool|NOUN": [
+      "craft_tech"
+    ],
+    "word|NOUN": [
+      "arts_scholarship"
+    ],
+    "work|NOUN": [
+      "trade_economy"
+    ],
+    "work|VERB": [
+      "trade_economy"
+    ],
+    "world|NOUN": [
+      "nature"
+    ],
+    "worm|NOUN": [
+      "nature"
+    ],
+    "wound|NOUN": [
+      "warfare"
+    ],
+    "write|VERB": [
+      "arts_scholarship"
+    ],
+    "year|NOUN": [
+      "calendar_time"
+    ],
+    "yellow|ADJ": [
+      "core_body"
+    ],
+    "young|ADJ": [
+      "core_body"
+    ],
+    "youth|NOUN": [
+      "kinship"
+    ],
+    "you|PRON": [
+      "function_grammar"
+    ]
+  },
+  "xwnd_to_wold": {
+    "military": [
+      "warfare"
+    ],
+    "war": [
+      "warfare"
+    ],
+    "weaponry": [
+      "warfare"
+    ],
+    "law": [
+      "governance_law"
+    ],
+    "administration": [
+      "governance_law"
+    ],
+    "politics": [
+      "governance_law"
+    ],
+    "state": [
+      "governance_law"
+    ],
+    "heraldry": [
+      "governance_law"
+    ],
+    "religion": [
+      "religion"
+    ],
+    "theology": [
+      "religion"
+    ],
+    "mythology": [
+      "religion"
+    ],
+    "occultism": [
+      "religion"
+    ],
+    "gastronomy": [
+      "cuisine_agriculture"
+    ],
+    "food": [
+      "cuisine_agriculture"
+    ],
+    "agriculture": [
+      "cuisine_agriculture"
+    ],
+    "animal_husbandry": [
+      "cuisine_agriculture"
+    ],
+    "alimentation": [
+      "cuisine_agriculture"
+    ],
+    "nautical": [
+      "maritime"
+    ],
+    "maritime": [
+      "maritime"
+    ],
+    "navigation": [
+      "maritime"
+    ],
+    "commerce": [
+      "trade_economy"
+    ],
+    "economy": [
+      "trade_economy"
+    ],
+    "banking": [
+      "trade_economy"
+    ],
+    "money": [
+      "trade_economy"
+    ],
+    "finance": [
+      "trade_economy"
+    ],
+    "exchange": [
+      "trade_economy"
+    ],
+    "industry": [
+      "trade_economy",
+      "craft_tech"
+    ],
+    "literature": [
+      "arts_scholarship"
+    ],
+    "linguistics": [
+      "arts_scholarship"
+    ],
+    "music": [
+      "arts_scholarship"
+    ],
+    "art": [
+      "arts_scholarship"
+    ],
+    "medicine": [
+      "arts_scholarship",
+      "core_body"
+    ],
+    "science": [
+      "arts_scholarship"
+    ],
+    "mathematics": [
+      "arts_scholarship"
+    ],
+    "philosophy": [
+      "arts_scholarship"
+    ],
+    "pedagogy": [
+      "arts_scholarship"
+    ],
+    "architecture": [
+      "craft_tech"
+    ],
+    "engineering": [
+      "craft_tech"
+    ],
+    "artisanship": [
+      "craft_tech"
+    ],
+    "fashion": [
+      "craft_tech"
+    ],
+    "clothing": [
+      "craft_tech"
+    ],
+    "furniture": [
+      "craft_tech"
+    ],
+    "buildings": [
+      "craft_tech"
+    ],
+    "mechanics": [
+      "craft_tech"
+    ],
+    "transport": [
+      "action_motion",
+      "craft_tech"
+    ],
+    "anatomy": [
+      "core_body"
+    ],
+    "physiology": [
+      "core_body"
+    ],
+    "health": [
+      "core_body"
+    ],
+    "color": [
+      "core_body"
+    ],
+    "number": [
+      "core_body"
+    ],
+    "biology": [
+      "nature"
+    ],
+    "botany": [
+      "nature"
+    ],
+    "zoology": [
+      "nature"
+    ],
+    "animals": [
+      "nature"
+    ],
+    "plants": [
+      "nature"
+    ],
+    "geography": [
+      "nature"
+    ],
+    "geology": [
+      "nature"
+    ],
+    "meteorology": [
+      "nature"
+    ],
+    "astronomy": [
+      "nature"
+    ],
+    "time_period": [
+      "calendar_time"
+    ],
+    "chronology": [
+      "calendar_time"
+    ],
+    "person": [
+      "kinship"
+    ],
+    "kinship": [
+      "kinship"
+    ],
+    "family": [
+      "kinship"
+    ],
+    "psychology": [
+      "emotion_cognition"
+    ],
+    "emotion": [
+      "emotion_cognition"
+    ],
+    "quality": [
+      "core_body"
+    ],
+    "factotum": [
+      "action_motion"
+    ]
+  }
+}

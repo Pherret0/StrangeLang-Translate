@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=69.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "strangelang-translator"
+version = "0.1.0"
+description = "Read-only .slang bundle runtime and standalone open-source web translator for StrangeLang."
+readme = "README.md"
+license = {text = "BSD-3-Clause"}
+requires-python = ">=3.13"
+dependencies = [
+    "pydantic>=2.9",
+    "spacy>=3.8",
+    "lemminflect>=0.2.3",
+]
+
+[project.optional-dependencies]
+web = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "python-multipart>=0.0.12",
+]
+dev = [
+    "pytest>=8.3",
+    "httpx>=0.28",
+]
+
+[project.scripts]
+strangelang-translator = "strangelang_translator.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+strangelang_translator = ["data/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

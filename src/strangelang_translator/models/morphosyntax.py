@@ -1,0 +1,318 @@
+"""Morphological paradigm and clause/phrase syntax profile models."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from strangelang_translator.models.lexicon import Lexeme, UniversalPOS, parse_feature_key, serialise_feature_key
+
+
+class AffixRule(BaseModel):
+    """A single bound affix slot rule within a morphological paradigm."""
+
+    rule_id: str
+    position: Literal["prefix", "suffix"] = "suffix"
+    slot: int = 1
+    ipa: list[str] = Field(default_factory=list)
+    features: dict[str, str] = Field(default_factory=dict)
+    conditioning_env: str | None = None
+    source_lexeme_id: str | None = None
+    gloss_label: str | None = None
+
+    def matches(self, target_features: dict[str, str]) -> bool:
+        """Return True if all features required by this affix are present in target_features."""
+        for k, v in self.features.items():
+            if target_features.get(k) != v:
+                return False
+        return True
+
+    def format_gloss(self) -> str:
+        if self.gloss_label:
+            return self.gloss_label
+        if not self.features:
+            return "STEM"
+        return ".".join(self.features[k].upper() for k in sorted(self.features.keys()))
+
+
+def resolve_irregular_form(
+    lexeme: Lexeme, target_features: dict[str, str]
+) -> tuple[list[str], list[str], set[str]] | None:
+    """Resolve an exact or best-subset matching irregular form on a lexeme."""
+    if not lexeme.irregular_forms:
+        return None
+    merged_features = {**lexeme.inherent_features, **target_features}
+    canonical = serialise_feature_key(merged_features)
+    if canonical in lexeme.irregular_forms:
+        gloss = [v.upper() for _, v in sorted(merged_features.items())]
+        return list(lexeme.irregular_forms[canonical]), gloss, set(merged_features.keys())
+
+    best_irreg_key: str | None = None
+    best_irreg_score = -1
+    best_feats: dict[str, str] = {}
+    for k in lexeme.irregular_forms:
+        k_feats = parse_feature_key(k)
+        if k_feats and all(merged_features.get(fk) == fv for fk, fv in k_feats.items()):
+            # Prefer matches covering explicit target_features (e.g. Case=Gen) over inherent-only
+            target_overlap = sum(1 for fk in k_feats if fk in target_features)
+            score = target_overlap * 10 + len(k_feats)
+            if score > best_irreg_score:
+                best_irreg_score = score
+                best_irreg_key = k
+                best_feats = k_feats
+
+    if best_irreg_key is None:
+        return None
+    gloss = [v.upper() for _, v in sorted(best_feats.items())]
+    return list(lexeme.irregular_forms[best_irreg_key]), gloss, set(best_feats.keys())
+
+
+def _effective_case_features(
+    target_features: dict[str, str], affixes: list[AffixRule]
+) -> dict[str, str]:
+    effective = dict(target_features)
+    if "Case" in effective:
+        available_cases = {r.features.get("Case") for r in affixes if "Case" in r.features}
+        if available_cases and effective["Case"] not in available_cases:
+            if "Nom" in available_cases:
+                effective["Case"] = "Nom"
+            elif "Abs" in available_cases:
+                effective["Case"] = "Abs"
+    return effective
+
+
+def resolve_materialised_form(
+    lexeme: Lexeme,
+    target_features: dict[str, str],
+    paradigm: MorphParadigm,
+) -> tuple[list[str], int, list[str], set[str]] | None:
+    """Resolve an evolved cell from ``lexeme.forms``, returning ``(ipa, prefix_len, gloss, covered)``."""
+    if not lexeme.forms:
+        return None
+    merged = {**lexeme.inherent_features, **target_features}
+    effective = _effective_case_features(merged, paradigm.affixes)
+
+    form_dims: set[str] = set()
+    for r in paradigm.affixes:
+        form_dims.update(r.features.keys())
+    for k_str in lexeme.forms:
+        form_dims.update(parse_feature_key(k_str).keys())
+
+    scoped = {k: v for k, v in effective.items() if k in form_dims}
+    exact_key = serialise_feature_key(scoped)
+
+    matched_key: str | None = None
+    matched_feats: dict[str, str] = {}
+    if exact_key in lexeme.forms:
+        matched_key = exact_key
+        matched_feats = scoped
+    else:
+        best_score = -1
+        for fkey in lexeme.forms:
+            f_feats = parse_feature_key(fkey)
+            if all(effective.get(fk) == fv for fk, fv in f_feats.items()):
+                overlap = sum(1 for fk in f_feats if fk in effective)
+                # Empty key ("") acts as unmarked citation default when nothing more specific matches
+                score = overlap * 10 + len(f_feats)
+                if score > best_score:
+                    best_score = score
+                    matched_key = fkey
+                    matched_feats = f_feats
+
+    if matched_key is None:
+        return None
+
+    _, _, gloss = paradigm._select_affixes(matched_feats or effective, only_uncovered=False)
+    p_len = lexeme.form_prefix_lens.get(matched_key, 0)
+    return list(lexeme.forms[matched_key]), p_len, gloss, set(matched_feats.keys())
+
+
+class MorphParadigm(BaseModel):
+    """Inflectional paradigm for a (POS, inflection_class) pair."""
+
+    paradigm_id: str
+    pos: UniversalPOS
+    inflection_class: str = "default"
+    stem_strip_ipa: list[str] = Field(default_factory=list)
+    affixes: list[AffixRule] = Field(default_factory=list)
+    obligatory_dimensions: list[str] = Field(default_factory=list)
+    productive: bool = True
+    productive_locked: bool = False
+    is_emergent: bool = False
+    class_description: str = ""
+    stem_conditioning: list[str] = Field(default_factory=list)
+    stem_alternations: dict[str, str] = Field(default_factory=dict)
+    signature_key: str = ""
+
+    def extract_stem(self, lexeme: Lexeme) -> list[str]:
+        """Strip citation ending (if present) from a lexeme stem before affixation."""
+        if not self.stem_strip_ipa:
+            return list(lexeme.ipa)
+        n = len(self.stem_strip_ipa)
+        if len(lexeme.ipa) > n and lexeme.ipa[-n:] == self.stem_strip_ipa:
+            return list(lexeme.ipa[:-n])
+        return list(lexeme.ipa)
+
+    def inflect_parts(
+        self, lexeme: Lexeme, target_features: dict[str, str]
+    ) -> tuple[list[str], list[str], list[str], list[str]]:
+        """Inflect a lexeme, returning (prefixes, stem_or_base, suffixes, gloss_parts)."""
+        merged_features = {**lexeme.inherent_features, **target_features}
+
+        resolved = resolve_irregular_form(lexeme, target_features)
+        if resolved is not None:
+            base_ipa, gloss, covered = resolved
+            if covered == set(merged_features.keys()):
+                return [], base_ipa, [], [v.upper() for _, v in sorted(target_features.items())]
+            extra_feats = {k: v for k, v in merged_features.items() if k not in covered}
+            prefixes, suffixes, extra_gloss = self._select_affixes(extra_feats, only_uncovered=True)
+            return prefixes, base_ipa, suffixes, gloss + extra_gloss
+
+        if lexeme.forms:
+            mat = resolve_materialised_form(lexeme, target_features, self)
+            if mat is not None:
+                form_ipa, p_len, mat_gloss, covered_keys = mat
+                extra_feats = {k: v for k, v in merged_features.items() if k not in covered_keys}
+                # Attach uncovered higher-slot affixes only if paradigm defines an explicit rule for them
+                prefixes_x, suffixes_x, extra_gloss = self._select_affixes(extra_feats, only_uncovered=True)
+                prefs = form_ipa[:p_len] if 0 < p_len <= len(form_ipa) else []
+                body = form_ipa[p_len:] if 0 < p_len <= len(form_ipa) else form_ipa
+                if prefixes_x or suffixes_x:
+                    # Only append uncovered affixes from slots not already present in the materialised form
+                    return prefixes_x + prefs, body, suffixes_x, mat_gloss + extra_gloss
+                return prefs, body, [], mat_gloss
+
+        stem = self.extract_stem(lexeme)
+        prefixes, suffixes, gloss = self._select_affixes(merged_features, only_uncovered=False)
+        return prefixes, stem, suffixes, gloss
+
+    def inflect(self, lexeme: Lexeme, target_features: dict[str, str]) -> tuple[list[str], list[str]]:
+        """Inflect a lexeme according to target_features, returning (ipa_phones, gloss_parts)."""
+        prefixes, stem, suffixes, gloss = self.inflect_parts(lexeme, target_features)
+        return prefixes + stem + suffixes, gloss
+
+    def _select_affixes(
+        self, target_features: dict[str, str], only_uncovered: bool = False
+    ) -> tuple[list[str], list[str], list[str]]:
+        effective_features = _effective_case_features(target_features, self.affixes)
+
+        slot_candidates: dict[tuple[str, int], list[AffixRule]] = {}
+        for rule in self.affixes:
+            if not rule.features:
+                continue
+            if only_uncovered and not any(k in effective_features for k in rule.features):
+                continue
+            if rule.matches(effective_features):
+                slot_candidates.setdefault((rule.position, rule.slot), []).append(rule)
+
+        selected: list[AffixRule] = []
+        for (_, _), rules in sorted(slot_candidates.items(), key=lambda item: item[0]):
+            # Prefer highest specificity (most matched features), then source-backed rules
+            rules.sort(key=lambda r: (len(r.features), 1 if r.ipa else 0), reverse=True)
+            selected.append(rules[0])
+
+        prefixes: list[str] = []
+        suffixes: list[str] = []
+        gloss: list[str] = []
+        for rule in sorted((r for r in selected if r.position == "prefix"), key=lambda r: r.slot):
+            prefixes.extend(rule.ipa)
+            gloss.append(rule.format_gloss())
+        for rule in sorted((r for r in selected if r.position == "suffix"), key=lambda r: r.slot):
+            suffixes.extend(rule.ipa)
+            gloss.append(rule.format_gloss())
+        return prefixes, suffixes, gloss
+
+    def required_dimensions(self) -> dict[str, set[str]]:
+        """Return feature dimensions and observed values required by this paradigm."""
+        dims: dict[str, set[str]] = {}
+        for rule in self.affixes:
+            for k, v in rule.features.items():
+                dims.setdefault(k, set()).add(v)
+        for dim in self.obligatory_dimensions:
+            dims.setdefault(dim, set())
+        return {k: v for k, v in dims.items() if len(v) > 1 or k in self.obligatory_dimensions}
+
+    def enumerate_cell_bundles(self, lexeme: Lexeme) -> list[dict[str, str]]:
+        """Return all deduplicated reachable feature bundles across paradigm slots."""
+        slots: dict[tuple[str, int], list[AffixRule]] = {}
+        for rule in self.affixes:
+            slots.setdefault((rule.position, rule.slot), []).append(rule)
+
+        bundles: list[dict[str, str]] = [dict(lexeme.inherent_features)]
+        for (_, _), rules in sorted(slots.items(), key=lambda x: x[0]):
+            new_bundles: list[dict[str, str]] = []
+            for b in bundles[:48]:
+                new_bundles.append(b)
+                for r in rules:
+                    conflict = any(k in b and b[k] != v for k, v in r.features.items())
+                    if not conflict:
+                        merged = {**b, **r.features}
+                        new_bundles.append(merged)
+            if new_bundles:
+                dedup: dict[str, dict[str, str]] = {}
+                for nb in new_bundles:
+                    dedup[serialise_feature_key(nb)] = nb
+                bundles = list(dedup.values())
+
+        if self.obligatory_dimensions:
+            complete = [
+                b for b in bundles if all(dim in b for dim in self.obligatory_dimensions)
+            ]
+            if complete:
+                bundles = complete
+        return bundles or [dict(lexeme.inherent_features)]
+
+    def enumerate_forms(self, lexeme: Lexeme) -> list[tuple[dict[str, str], list[str]]]:
+        """Enumerate all reachable inflected forms for reverse indexing and syncretism checks."""
+        results: list[tuple[dict[str, str], list[str]]] = []
+        seen_keys: set[str] = set()
+
+        # 1. Explicit irregular overrides
+        for k_str, form_ipa in lexeme.irregular_forms.items():
+            feats = parse_feature_key(k_str)
+            seen_keys.add(serialise_feature_key(feats))
+            results.append((feats, list(form_ipa)))
+
+        # 2. Evolved materialised cells stored directly on the lexeme
+        for k_str, form_ipa in lexeme.forms.items():
+            feats = parse_feature_key(k_str)
+            canon = serialise_feature_key(feats)
+            if canon not in seen_keys:
+                seen_keys.add(canon)
+                results.append((feats, list(form_ipa)))
+
+        # 3. Remaining paradigm-generated bundles
+        bundles = self.enumerate_cell_bundles(lexeme)
+        for b in bundles:
+            s_key = serialise_feature_key(b)
+            if s_key in seen_keys:
+                continue
+            ipa, _ = self.inflect(lexeme, b)
+            seen_keys.add(s_key)
+            results.append((b, ipa))
+        if not results:
+            results.append((dict(lexeme.inherent_features), list(lexeme.ipa)))
+        return results
+
+
+class SyntaxProfile(BaseModel):
+    """Clause and phrase-level morphosyntactic configuration."""
+
+    alignment: Literal["nom_acc", "erg_abs"] = "nom_acc"
+    clause_order: Literal["SVO", "SOV", "VSO", "VOS", "OVS", "OSV"] = "SVO"
+    pro_drop: bool = False
+    adposition_order: Literal["preposition", "postposition"] = "preposition"
+    adj_noun_order: Literal["adj_noun", "noun_adj"] = "adj_noun"
+    genitive_order: Literal["possessor_possessed", "possessed_possessor"] = "possessed_possessor"
+    det_noun_order: Literal["det_noun", "noun_det"] = "det_noun"
+    aux_verb_order: Literal["aux_verb", "verb_aux"] = "aux_verb"
+    negation_strategy: Literal["pre_verbal_particle", "post_verbal_particle", "bound_affix"] = (
+        "pre_verbal_particle"
+    )
+    possessive_cooccurs_with_article: bool = False
+    title_takes_article: bool = False
+    indefinite_article_in_plural: bool = False
+    ordinal_format: str | None = None
+    obligatory_categories: list[str] = Field(default_factory=list)
+    analytic_markers: dict[str, str] = Field(default_factory=dict)

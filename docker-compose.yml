@@ -1,0 +1,37 @@
+services:
+  strangelang-translator:
+    build:
+      context: .
+      args:
+        PREBAKE_DICTIONARIES: "true"
+    ports:
+      - "8000:8000"
+    environment:
+      STRANGELANG_PACKS_DIR: /packs
+      STRANGELANG_CACHE_DIR: /var/cache/strangelang
+      ALLOW_PACK_UPLOAD: "true"
+      PACK_IDLE_TTL_SECONDS: "1800"
+      MAX_UPLOADED_PACKS: "32"
+      MAX_PACK_UPLOAD_MB: "25"
+      MAX_PACK_UNCOMPRESSED_MB: "100"
+      MAX_TEXT_CHARS: "50000"
+      MAX_FILE_UPLOAD_MB: "2"
+      MAX_CONCURRENT_TRANSLATIONS: "4"
+      ENABLE_LIVE_KAIKKI: "true"
+      KAIKKI_SESSION_RATE_LIMIT: "30"
+      KAIKKI_IP_RATE_LIMIT: "200"
+      KAIKKI_GLOBAL_RPS: "5.0"
+      TRUST_PROXY_HEADERS: "false"
+      # Optional: mount compacted full English Wiktionary SQLite index built via:
+      #   strangelang-translator build-kaikki-index --input data/raw-wiktextract-data.jsonl.gz --output data/kaikki_en.sqlite
+      KAIKKI_OFFLINE_DB: /data/kaikki_en.sqlite
+      # Optional: enable token-protected GET /api/metrics
+      # ADMIN_METRICS_TOKEN: replace-with-strong-random-token
+    volumes:
+      - ./packs:/packs:ro
+      - strangelang_cache:/var/cache/strangelang
+      - ./data/kaikki_en.sqlite:/data/kaikki_en.sqlite:ro
+    restart: unless-stopped
+
+volumes:
+  strangelang_cache:
