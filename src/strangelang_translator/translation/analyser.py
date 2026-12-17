@@ -474,7 +474,12 @@ class ConlangAnalyser:
                 dep_rel = "det" if host_orig != verb_idx else "obl"
             else:
                 head_id = new_root
-                dep_rel = "advmod" if r.pos == "ADV" else "obl"
+                if r.pos == "AUX":
+                    dep_rel = "aux"
+                elif r.pos == "ADV":
+                    dep_rel = "advmod"
+                else:
+                    dep_rel = "obl"
 
             case_to_role = {"Dat": "Recipient", "Loc": "Location", "Abl": "Source", "Ins": "Instrument", "Gen": "Possessor"}
             sem_role = np_roles.get(orig) or case_to_role.get(feats.get("Case", ""))

@@ -109,6 +109,34 @@ _TRANSLATABLE_PROPER_GENERICS: set[str] = PERSON_TITLES | {
     "inn",
 }
 
+_NOBILIARY_PARTICLES: frozenset[str] = frozenset(
+    {
+        "de",
+        "del",
+        "della",
+        "la",
+        "le",
+        "du",
+        "da",
+        "di",
+        "van",
+        "von",
+        "der",
+        "den",
+        "ter",
+        "ten",
+        "al",
+        "el",
+        "ibn",
+        "bin",
+        "af",
+        "av",
+        "zu",
+        "zum",
+        "zur",
+    }
+)
+
 _PRON_LEMMAS: dict[str, str] = {
     "i": "i|PRON",
     "me": "i|PRON",
@@ -204,6 +232,31 @@ CALENDAR_NOUNS: set[str] = {
 }
 
 _ORDINAL_NUM_RE = re.compile(r"^(\d+)(st|nd|rd|th)$", re.IGNORECASE)
+
+_MODAL_AUX_LEMMAS: dict[str, str] = {
+    "can": "can",
+    "ca": "can",
+    "could": "could",
+    "may": "may",
+    "might": "might",
+    "must": "must",
+    "should": "should",
+    "would": "would",
+}
+
+
+def _is_valid_english_verb_form(word: str) -> bool:
+    """Return True if *word* is an attested English verb surface (base/present/past)."""
+    low = word.lower()
+    if not low.isalpha() or len(low) < 2:
+        return False
+    try:
+        import lemminflect
+
+        inflections = lemminflect.getAllInflections(low, upos="VERB")
+        return any(tag in inflections for tag in ("VB", "VBP", "VBD", "VBZ"))
+    except ImportError:
+        return False
 
 
 def _repair_ud_parse(parse: RawUDParse) -> list[RawUDToken]:
@@ -365,6 +418,199 @@ def _repair_ud_parse(parse: RawUDParse) -> list[RawUDToken]:
             t.upos = "NOUN"
             t.lemma = t.text.lower()
 
+    # Rule R10: Retag lowercase English common nouns mis-tagged as PROPN by spaCy
+    # (e.g. "the xylophone", "a platypus"), while preserving nobiliary particles
+    # adjacent to capitalised proper names (e.g. "Ludwig van Beethoven").
+    has_any_upper = any(any(ch.isupper() for ch in tok.text) for tok in tokens)
+    for i, t in enumerate(tokens):
+        if t.upos != "PROPN" or not t.text.isalpha() or not t.text.islower() or len(t.text) < 2:
+            continue
+        if t.text in _NOBILIARY_PARTICLES:
+            prev_cap = i > 0 and tokens[i - 1].upos == "PROPN" and tokens[i - 1].text[:1].isupper()
+            next_cap = (
+                i + 1 < len(tokens)
+                and tokens[i + 1].upos == "PROPN"
+                and tokens[i + 1].text[:1].isupper()
+            )
+            if prev_cap or next_cap:
+                continue
+        has_noun_dep = any(
+            c.head_id == t.token_id and c.dep_rel in {"det", "amod", "nummod", "nmod:poss"}
+            for c in tokens
+        )
+        if not (has_any_upper or has_noun_dep):
+            continue
+        t.upos = "NOUN"
+        if t.lemma.lower() == t.text and t.text.endswith("s") and len(t.text) > 3:
+            try:
+                import lemminflect
+
+                lemmas = lemminflect.getLemma(t.text, upos="NOUN")
+                t.lemma = lemmas[0].lower() if lemmas else t.text.lower()
+            except ImportError:
+                t.lemma = t.text.lower()
+        else:
+            t.lemma = t.lemma.lower()
+
+    # Rule R9b: Retag prenominal participial modifiers ('the broken sword', 'the burning ship') VERB -> ADJ
+    for t in tokens:
+        if t.upos == "VERB" and t.dep_rel == "amod" and t.head_id >= 0:
+            h = by_id.get(t.head_id)
+            if h is not None and h.upos in {"NOUN", "PROPN"}:
+                t.upos = "ADJ"
+                t.lemma = t.text.lower()
+                t.features.pop("VerbForm", None)
+                t.features.pop("Tense", None)
+                t.features.pop("Aspect", None)
+
+    # Rule R11: Garden-path, plural-subject homograph, and bare-imperative verbless clause repairs
+    has_predicate = any(
+        t.upos == "VERB" or (t.upos == "AUX" and t.lemma == "be") for t in tokens
+    )
+    if not has_predicate and len(tokens) >= 2:
+        root_cand = next((t for t in tokens if t.dep_rel == "root" or t.head_id < 0), None)
+
+        # 11a: DET + ADJ + NOUN(verb) + NP garden path (e.g. "The old man the boat.")
+        if (
+            root_cand is not None
+            and root_cand.upos == "NOUN"
+            and _is_valid_english_verb_form(root_cand.text)
+        ):
+            adj_subj = next(
+                (
+                    c
+                    for c in tokens
+                    if c.head_id == root_cand.token_id
+                    and c.dep_rel == "amod"
+                    and c.upos == "ADJ"
+                    and c.token_id < root_cand.token_id
+                ),
+                None,
+            )
+            obj_cand = next(
+                (
+                    c
+                    for c in tokens
+                    if c.head_id == root_cand.token_id
+                    and c.dep_rel in {"appos", "dep", "npadvmod", "nmod", "obj", "dobj"}
+                    and c.upos in {"NOUN", "PROPN", "PRON"}
+                    and c.token_id > root_cand.token_id
+                ),
+                None,
+            )
+            has_mid_adp = (
+                obj_cand is not None
+                and any(
+                    t.upos == "ADP" and root_cand.token_id < t.token_id < obj_cand.token_id
+                    for t in tokens
+                )
+            )
+            if adj_subj is not None and obj_cand is not None and not has_mid_adp and "," not in parse.raw_text:
+                lead_det = next(
+                    (
+                        d
+                        for d in tokens
+                        if d.head_id == root_cand.token_id
+                        and d.dep_rel == "det"
+                        and d.token_id < adj_subj.token_id
+                    ),
+                    None,
+                )
+                if lead_det is not None:
+                    lead_det.head_id = adj_subj.token_id
+                adj_subj.dep_rel = "nsubj"
+                adj_subj.features["Number"] = "Plur"
+                root_cand.upos = "VERB"
+                root_cand.lemma = root_cand.lemma.lower()
+                root_cand.features = {
+                    "Tense": "Pres",
+                    "Person": "3",
+                    "Number": "Plur",
+                    "VerbForm": "Fin",
+                }
+                obj_cand.head_id = root_cand.token_id
+                obj_cand.dep_rel = "obj"
+                has_predicate = True
+
+        # 11b: Plural subject + unmarked verb homograph ("The knights ship the gold." / "The ships dock.")
+        if (
+            not has_predicate
+            and root_cand is not None
+            and root_cand.upos == "NOUN"
+            and _is_valid_english_verb_form(root_cand.text)
+            and "," not in parse.raw_text
+        ):
+            plur_subj = next(
+                (
+                    c
+                    for c in tokens
+                    if c.head_id == root_cand.token_id
+                    and c.upos in {"NOUN", "PROPN", "PRON"}
+                    and (c.features.get("Number") == "Plur" or c.upos == "PRON")
+                    and c.dep_rel in {"compound", "nsubj", "nmod"}
+                    and c.token_id < root_cand.token_id
+                ),
+                None,
+            )
+            obj_cand = next(
+                (
+                    c
+                    for c in tokens
+                    if c.head_id == root_cand.token_id
+                    and c.dep_rel in {"appos", "dep", "npadvmod", "nmod", "obj", "dobj"}
+                    and c.upos in {"NOUN", "PROPN", "PRON"}
+                    and c.token_id > root_cand.token_id
+                ),
+                None,
+            )
+            is_final_intrans = root_cand.token_id == tokens[-1].token_id
+            if plur_subj is not None and (obj_cand is not None or is_final_intrans):
+                for d in tokens:
+                    if d.head_id == root_cand.token_id and d.dep_rel == "det" and d.token_id < plur_subj.token_id:
+                        d.head_id = plur_subj.token_id
+                plur_subj.dep_rel = "nsubj"
+                root_cand.upos = "VERB"
+                root_cand.lemma = root_cand.lemma.lower()
+                root_cand.features = {
+                    "Tense": "Pres",
+                    "Person": "3",
+                    "Number": "Plur",
+                    "VerbForm": "Fin",
+                }
+                if obj_cand is not None:
+                    obj_cand.head_id = root_cand.token_id
+                    obj_cand.dep_rel = "obj"
+                has_predicate = True
+
+        # 11c: Bare imperative verb homograph ("Fire the cannon!", "Ship the gold.")
+        if (
+            not has_predicate
+            and "," not in parse.raw_text
+            and tokens[0].upos in {"NOUN", "PROPN"}
+            and tokens[0].lemma.lower() not in (_TRANSLATABLE_PROPER_GENERICS | CALENDAR_NOUNS)
+            and _is_valid_english_verb_form(tokens[0].text)
+            and (
+                tokens[1].upos in {"DET", "PRON"}
+                or any(c.upos == "DET" and c.token_id == 1 for c in tokens)
+            )
+        ):
+            imp = tokens[0]
+            obj_tok = next(
+                (t for t in tokens[1:] if t.upos in {"NOUN", "PROPN", "PRON"}),
+                None,
+            )
+            if obj_tok is not None:
+                imp.upos = "VERB"
+                imp.lemma = imp.text.lower()
+                imp.head_id = -1
+                imp.dep_rel = "root"
+                imp.features = {"Mood": "Imp", "VerbForm": "Inf", "Tense": "Pres"}
+                obj_tok.head_id = imp.token_id
+                obj_tok.dep_rel = "obj"
+                if tokens[1].upos == "DET":
+                    tokens[1].head_id = obj_tok.token_id
+                    tokens[1].dep_rel = "det"
+
     # Rule R9: Decompose numeric ordinals ("24th", "1st", "2nd", "3rd") into NumValue + NumType=Ord
     for t in tokens:
         m = _ORDINAL_NUM_RE.match(t.text)
@@ -427,6 +673,13 @@ class MWENormaliser:
             if tok.token_id in absorbed_ids:
                 continue
             if tok.dep_rel in {"aux", "aux:pass"} and tok.head_id >= 0:
+                modal_key = _MODAL_AUX_LEMMAS.get(tok.lemma.lower()) or _MODAL_AUX_LEMMAS.get(
+                    tok.text.lower()
+                )
+                if modal_key is not None:
+                    merged_concepts[tok.token_id] = (f"{modal_key}|AUX", tok.text)
+                    pos_overrides[tok.token_id] = "AUX"
+                    continue
                 ef = extra_features.setdefault(tok.head_id, {})
                 if tok.lemma in {"will", "shall"}:
                     ef["Tense"] = "Fut"

@@ -753,7 +753,15 @@ class ConlangGenerator:
                     )
                 )
 
-        # Render Verb (handling calque_phrase overrides + analytic tense/negation)
+        # Render Verb (handling calque_phrase overrides + modal/analytic tense + negation)
+        modal_auxs = [
+            t
+            for t in ir.tokens
+            if t.head_id == root.token_id and t.dep_rel == "aux" and t.pos == "AUX"
+        ]
+        for ma in modal_auxs:
+            visited_ids.add(ma.token_id)
+
         verb_phrase: list[tuple[str, str, RenderedTokenEvent]] = self._render_verb_cluster(
             root,
             verb_features,
@@ -764,6 +772,7 @@ class ConlangGenerator:
             oov_borrowings,
             oov_records=oov_records,
             oov_cache=oov_cache,
+            modal_auxs=modal_auxs,
         )
 
         # Order clause constituents according to clause_order
@@ -866,6 +875,7 @@ class ConlangGenerator:
         oov_borrowings: list[str],
         oov_records: list[OOVBorrowingRecord] | None = None,
         oov_cache: dict[str, Lexeme] | None = None,
+        modal_auxs: list[TokenIR] | None = None,
     ) -> list[tuple[str, str, RenderedTokenEvent]]:
         cluster: list[tuple[str, str, RenderedTokenEvent]] = []
 
@@ -904,6 +914,37 @@ class ConlangGenerator:
                         oov_cache=oov_cache,
                     )
                 )
+        elif modal_auxs:
+            modal_items = [
+                self._render_token(
+                    m_tok,
+                    {},
+                    target,
+                    oov_mode,
+                    donor_state,
+                    declarative_oov_chain,
+                    oov_borrowings,
+                    oov_records=oov_records,
+                    oov_cache=oov_cache,
+                )
+                for m_tok in modal_auxs
+            ]
+            main_feats = {k: v for k, v in verb_features.items() if k != "Tense"}
+            main_item = self._render_token(
+                root,
+                main_feats,
+                target,
+                oov_mode,
+                donor_state,
+                declarative_oov_chain,
+                oov_borrowings,
+                oov_records=oov_records,
+                oov_cache=oov_cache,
+            )
+            if target.syntax.aux_verb_order == "aux_verb":
+                cluster = modal_items + [main_item]
+            else:
+                cluster = [main_item] + modal_items
         else:
             # Analytic future auxiliary if not covered by synthetic paradigm affix
             tense = verb_features.get("Tense", "Pres")

@@ -34,6 +34,34 @@ _SPACY_POS_MAP: dict[str, UniversalPOS] = {
 
 _PROPER_ENTITY_TYPES: set[str] = {"PERSON", "GPE", "LOC", "ORG", "FAC"}
 
+_PARTICLE_WORDS: frozenset[str] = frozenset(
+    {
+        "de",
+        "del",
+        "della",
+        "la",
+        "le",
+        "du",
+        "da",
+        "di",
+        "van",
+        "von",
+        "der",
+        "den",
+        "ter",
+        "ten",
+        "al",
+        "el",
+        "ibn",
+        "bin",
+        "af",
+        "av",
+        "zu",
+        "zum",
+        "zur",
+    }
+)
+
 _DEP_NORMALIZE: dict[str, str] = {
     "dobj": "obj",
     "nsubjpass": "nsubj:pass",
@@ -67,6 +95,26 @@ def _normalise_input_typography(text: str) -> str:
     return s.strip()
 
 
+def _normalise_all_caps_sentence(sent_text: str) -> str | None:
+    """Convert an ALL-CAPS sentence to sentence case so spaCy does not tag every word PROPN."""
+    words = re.findall(r"[A-Za-z]+", sent_text)
+    if len(words) < 2:
+        return None
+    if not all(w.isupper() for w in words):
+        return None
+    seen_first = False
+
+    def _repl(match: re.Match[str]) -> str:
+        nonlocal seen_first
+        w = match.group(0)
+        if not seen_first:
+            seen_first = True
+            return "I" if w == "I" else w.capitalize()
+        return "I" if w == "I" else w.lower()
+
+    return re.sub(r"[A-Za-z]+", _repl, sent_text)
+
+
 class SpacyParserAdapter:
     """Adapter wrapping spaCy's English dependency parser into RawUDParse."""
 
@@ -88,7 +136,13 @@ class SpacyParserAdapter:
     def parse(self, text: str) -> list[RawUDParse]:
         doc = self._nlp(_normalise_input_typography(text))
         parses: list[RawUDParse] = []
-        for sent in doc.sents:
+        for orig_sent in doc.sents:
+            caps_fixed = _normalise_all_caps_sentence(orig_sent.text)
+            if caps_fixed is not None:
+                sub_doc = self._nlp(caps_fixed)
+                sent = next(iter(sub_doc.sents), orig_sent)
+            else:
+                sent = orig_sent
             tok_list = [t for t in sent if t.pos_ != "PUNCT"]
             punct = "."
             for t in reversed(list(sent)):
@@ -132,6 +186,63 @@ class SpacyParserAdapter:
                             feats[mk] = val
                 if promoted_propn and tok.tag_ != "NNPS":
                     feats.pop("Number", None)
+
+                underspecified: list[str] = []
+                lemma = tok.lemma_.lower()
+                if tok.text == "&" and upos == "CCONJ":
+                    lemma = "and"
+                low_text = tok.text.lower()
+
+                # Rescue mis-tagged rare lowercase words and sentence-initial plural/known common NOUNs from PROPN
+                if upos == "PROPN" and tok.ent_type_ not in {"PERSON", "ORG"} and tok.text.isalpha() and len(tok.text) >= 2:
+                    is_nobiliary = low_text in _PARTICLE_WORDS and (
+                        (idx > 0 and tok_list[idx - 1].text[:1].isupper() and tok_list[idx - 1].pos_ == "PROPN")
+                        or (idx + 1 < len(tok_list) and tok_list[idx + 1].text[:1].isupper() and tok_list[idx + 1].pos_ == "PROPN")
+                    )
+                    if not is_nobiliary and tok.text.islower() and tok.ent_type_ == "":
+                        adj_idx = self._lemma_indexes.get("ADJ", set())
+                        if tok.dep_ == "amod" or (tok.dep_ == "acomp" and low_text in adj_idx):
+                            upos = "ADJ"
+                            lemma = low_text
+                        elif tok.dep_ == "advmod" and low_text.endswith("ly"):
+                            upos = "ADV"
+                            lemma = low_text
+                        elif tok.dep_ in {"root", "ccomp", "xcomp", "advcl"} and (
+                            low_text in self._verb_lemmas or lemma in self._verb_lemmas
+                        ):
+                            upos = "VERB"
+                            lemma = low_text if low_text in self._verb_lemmas else lemma
+                        elif self._lexical_resolver is not None:
+                            new_u, new_l = self._lexical_resolver.verify_uncertain_token(
+                                low_text, lemma, "NOUN", "NN", self._lemma_indexes.get("NOUN", set())
+                            )
+                            upos = new_u  # type: ignore[assignment]
+                            lemma = new_l
+                        else:
+                            upos = "NOUN"
+                            lemma = low_text
+                    elif (
+                        idx == 0
+                        and tok.text[:1].isupper()
+                        and tok.text[1:].islower()
+                        and tok.ent_type_ in {"", "GPE"}
+                    ):
+                        noun_idx = self._lemma_indexes.get("NOUN", set())
+                        try:
+                            import lemminflect
+
+                            sing_cands = lemminflect.getLemma(low_text, upos="NOUN")
+                            sing_l = sing_cands[0].lower() if sing_cands else low_text
+                        except ImportError:
+                            sing_l = low_text
+                        if (sing_l != low_text and sing_l in noun_idx) or (
+                            tok.ent_type_ == "" and low_text in noun_idx
+                        ):
+                            upos = "NOUN"
+                            lemma = sing_l
+                            if tok.tag_ in {"NNPS", "NNS"} or sing_l != low_text:
+                                feats["Number"] = "Plur"
+
                 # Fallback verb tense from Penn tag when morph omits Tense
                 if upos == "VERB" and "Tense" not in feats:
                     if tok.tag_ in {"VBD"}:
@@ -139,11 +250,22 @@ class SpacyParserAdapter:
                     elif tok.tag_ in {"VBZ", "VBP"}:
                         feats["Tense"] = "Pres"
 
-                underspecified: list[str] = []
-                lemma = tok.lemma_.lower()
-                if tok.text == "&" and upos == "CCONJ":
-                    lemma = "and"
-                low_text = tok.text.lower()
+                # Fix English silent-e verb lemmatisation errors ('shines' -> 'shin' instead of 'shine')
+                if (
+                    upos == "VERB"
+                    and low_text.endswith("es")
+                    and len(low_text) >= 4
+                    and not low_text.endswith(("ches", "shes", "sses", "xes", "zes", "oes"))
+                    and f"{lemma}e" in self._verb_lemmas
+                ):
+                    try:
+                        import lemminflect
+
+                        v_lems = lemminflect.getLemma(low_text, upos="VERB")
+                        if f"{lemma}e" in {v.lower() for v in v_lems}:
+                            lemma = f"{lemma}e"
+                    except ImportError:
+                        lemma = f"{lemma}e"
                 # Uncertainty-triggered lexical verification (Tier-1 permissive + Tier-2 Kaikki)
                 if self._lexical_resolver is not None and low_text.isalpha() and upos in {"NOUN", "VERB", "ADJ", "ADV"}:
                     known_set = self._lemma_indexes.get(upos, set())

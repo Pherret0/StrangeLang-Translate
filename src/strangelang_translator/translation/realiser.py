@@ -166,11 +166,16 @@ class EnglishRealiser:
         ]
         advs = [t for t in ir.tokens if t.head_id == root.token_id and t.dep_rel == "advmod"]
 
+        modal_aux = next(
+            (t for t in ir.tokens if t.head_id == root.token_id and t.dep_rel == "aux" and t.pos == "AUX"),
+            None,
+        )
+
         words: list[str] = []
         if subj is not None:
             words.extend(self._realise_np(ir, subj, is_subject=True))
 
-        words.extend(self._realise_verb_phrase(root, subj))
+        words.extend(self._realise_verb_phrase(root, subj, modal_aux=modal_aux))
 
         if obj is not None:
             words.extend(self._realise_np(ir, obj, is_subject=False))
@@ -238,7 +243,12 @@ class EnglishRealiser:
             np_core = np_core + nom_poss_words
         return np_core
 
-    def _realise_verb_phrase(self, verb: TokenIR, subj: TokenIR | None) -> list[str]:
+    def _realise_verb_phrase(
+        self,
+        verb: TokenIR,
+        subj: TokenIR | None,
+        modal_aux: TokenIR | None = None,
+    ) -> list[str]:
         raw_concept = verb.concept_id.split("|")[0]
         parts = raw_concept.split("_")
         head_lemma = parts[0]
@@ -254,7 +264,18 @@ class EnglishRealiser:
         is_3sg = person == "3" and number == "Sing"
 
         out: list[str] = []
-        if voice == "Pass":
+        if modal_aux is not None:
+            modal_word = modal_aux.concept_id.split("|")[0].replace("_", " ")
+            out.append(modal_word)
+            if neg:
+                out.append("not")
+            if voice == "Pass":
+                out.extend(["be", self._participle(head_lemma)])
+            elif aspect == "Perf":
+                out.extend(["have", self._participle(head_lemma)])
+            else:
+                out.append(head_lemma)
+        elif voice == "Pass":
             aux = "was" if tense == "Past" else ("will be" if tense == "Fut" else ("is" if is_3sg else "are"))
             out.extend(aux.split())
             if neg:
