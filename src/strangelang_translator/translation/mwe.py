@@ -473,6 +473,28 @@ def _repair_ud_parse(parse: RawUDParse) -> list[RawUDToken]:
     return tokens
 
 
+def _has_syntactic_plural_cue(tok: RawUDToken, tokens: list[RawUDToken], by_id: dict[int, RawUDToken]) -> bool:
+    """Detect syntactic plurality on invariable English nouns (e.g. 'two tressym', 'tressym are')."""
+    if tok.features.get("Number") == "Plur":
+        return True
+    for child in tokens:
+        if child.head_id != tok.token_id:
+            continue
+        c_low = child.text.lower()
+        c_lem = child.lemma.lower()
+        if child.dep_rel == "nummod" and c_low not in {"1", "one", "a", "an"} and c_lem not in {"1", "one", "a", "an"}:
+            return True
+        if child.dep_rel in {"det", "amod"} and c_low in {"these", "those", "many", "several", "both", "few", "all"}:
+            return True
+    if tok.dep_rel in {"nsubj", "nsubj:pass"} and tok.head_id >= 0:
+        head_tok = by_id.get(tok.head_id)
+        if head_tok is not None and (
+            head_tok.features.get("Number") == "Plur" or head_tok.text.lower() in {"are", "were", "have"}
+        ):
+            return True
+    return False
+
+
 class MWENormaliser:
     """Transforms a RawUDParse into an abstract SentenceIR."""
 
@@ -480,8 +502,10 @@ class MWENormaliser:
         self,
         parse: RawUDParse,
         custom_concepts: set[str] | None = None,
+        custom_forms: dict[tuple[str, ...], tuple[str, UniversalPOS, dict[str, str], bool]] | None = None,
     ) -> SentenceIR:
         tokens = _repair_ud_parse(parse)
+        by_id = {t.token_id: t for t in tokens}
         absorbed_ids: set[int] = set()
         merged_concepts: dict[int, tuple[str, str]] = {}
         extra_features: dict[int, dict[str, str]] = {}
@@ -490,11 +514,12 @@ class MWENormaliser:
         semantic_roles: dict[int, str] = {}
         reparent: dict[int, tuple[int, str]] = {}
 
-        # 0. Multi-word registered exonyms / custom concepts & single-word custom PROPN hints
-        if custom_concepts:
-            mw_by_len: dict[int, dict[tuple[str, ...], tuple[str, UniversalPOS]]] = {}
+        # 0. Multi-word registered exonyms / custom concepts & single-word custom PROPN / coined hints
+        if custom_concepts or custom_forms:
+            mw_by_len: dict[int, dict[tuple[str, ...], tuple[str, UniversalPOS, dict[str, str], bool]]] = {}
             single_propn: dict[str, str] = {}
-            for cid in custom_concepts:
+            single_custom: dict[str, tuple[str, UniversalPOS, dict[str, str], bool]] = {}
+            for cid in custom_concepts or ():
                 if "|" not in cid:
                     continue
                 raw_lemma, raw_pos = cid.split("|", 1)
@@ -504,9 +529,17 @@ class MWENormaliser:
                     if c_pos == "VERB" and len(words) == 2 and words in PHRASAL_VERBS:
                         continue
                     if c_pos in {"PROPN", "NOUN", "ADJ", "ADV", "VERB"}:
-                        mw_by_len.setdefault(len(words), {})[words] = (cid, c_pos)  # type: ignore[assignment]
+                        mw_by_len.setdefault(len(words), {})[words] = (cid, c_pos, {}, False)  # type: ignore[assignment]
                 elif len(words) == 1 and c_pos == "PROPN":
                     single_propn.setdefault(words[0], cid)
+
+            for w_tuple, entry in (custom_forms or {}).items():
+                if not w_tuple:
+                    continue
+                if len(w_tuple) >= 2:
+                    mw_by_len.setdefault(len(w_tuple), {})[w_tuple] = entry
+                else:
+                    single_custom[w_tuple[0]] = entry
 
             if mw_by_len:
                 lengths = sorted(mw_by_len.keys(), reverse=True)
@@ -526,7 +559,7 @@ class MWENormaliser:
                         hit = mw_by_len[span_len].get(key_low)
                         if hit is None:
                             continue
-                        canon_cid, canon_pos = hit
+                        canon_cid, canon_pos, implied_feats, is_invar = hit
                         span_ids = {st.token_id for st in span_toks}
                         head_tok = next(
                             (st for st in span_toks if st.head_id not in span_ids),
@@ -543,6 +576,10 @@ class MWENormaliser:
                             " ".join(st.text for st in span_toks),
                         )
                         pos_overrides[head_tok.token_id] = canon_pos
+                        if implied_feats:
+                            extra_features.setdefault(head_tok.token_id, {}).update(implied_feats)
+                        if is_invar and _has_syntactic_plural_cue(head_tok, tokens, by_id):
+                            extra_features.setdefault(head_tok.token_id, {})["Number"] = "Plur"
                         i += span_len
                         matched_span = True
                         break
@@ -557,6 +594,31 @@ class MWENormaliser:
                     if canon_cid is not None and tok.upos in {"NOUN", "PROPN"}:
                         pos_overrides[tok.token_id] = "PROPN"
                         merged_concepts[tok.token_id] = (canon_cid, tok.text)
+
+            if single_custom:
+                for tok in tokens:
+                    if tok.token_id in absorbed_ids or tok.token_id in merged_concepts:
+                        continue
+                    txt_low = tok.text.lower()
+                    hit = single_custom.get(txt_low)
+                    if hit is not None:
+                        if tok.upos == "PROPN" and txt_low in single_propn:
+                            continue
+                        canon_cid, canon_pos, implied_feats, is_invar = hit
+                        merged_concepts[tok.token_id] = (canon_cid, tok.text)
+                        pos_overrides[tok.token_id] = canon_pos
+                        if implied_feats:
+                            extra_features.setdefault(tok.token_id, {}).update(implied_feats)
+                        if is_invar and _has_syntactic_plural_cue(tok, tokens, by_id):
+                            extra_features.setdefault(tok.token_id, {})["Number"] = "Plur"
+                    elif tok.upos in {"NOUN", "PROPN", "VERB", "ADJ"}:
+                        lem_hit = single_custom.get(tok.lemma.lower())
+                        if lem_hit is not None:
+                            if tok.upos == "PROPN" and tok.lemma.lower() in single_propn:
+                                continue
+                            canon_cid, canon_pos, _, _ = lem_hit
+                            merged_concepts[tok.token_id] = (canon_cid, tok.text)
+                            pos_overrides[tok.token_id] = canon_pos
 
         # 1. Idiom check: "kick the bucket" -> die|VERB
         lemmas_seq = [t.lemma for t in tokens]

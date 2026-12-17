@@ -401,5 +401,10 @@ class SyntaxProfile(BaseModel):
     proper_noun_takes_article: Literal["none", "non_vocative"] = "none"
     indefinite_article_in_plural: bool = False
     ordinal_format: str | None = None
+    compound_headedness: Literal["right", "left"] = "right"
+    compound_linker: str = ""
+    compound_linker_condition: Literal["auto", "between_consonants", "before_consonant", "always"] = "auto"
+    compound_default_class: str = ""
+    compound_exocentric_features: dict[str, str] = Field(default_factory=dict)
     obligatory_categories: list[str] = Field(default_factory=list)
     analytic_markers: dict[str, str] = Field(default_factory=dict)

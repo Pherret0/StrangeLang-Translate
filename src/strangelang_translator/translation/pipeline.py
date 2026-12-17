@@ -8,7 +8,7 @@ from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field
 
-from strangelang_translator.models.lexicon import Lexeme, LexicalRegister
+from strangelang_translator.models.lexicon import Lexeme, LexicalRegister, UniversalPOS
 from strangelang_translator.models.state import LanguageState
 from strangelang_translator.runtime.domains import DomainResolver
 from strangelang_translator.runtime.lexicon_cache import (
@@ -417,18 +417,91 @@ class TranslationService:
 
     @staticmethod
     def _collect_custom_concepts(state: LanguageState) -> set[str]:
-        out: set[str] = set()
+        custom_concepts, _ = TranslationService._collect_custom_concepts_and_forms(state)
+        return custom_concepts
+
+    @staticmethod
+    def _collect_custom_concepts_and_forms(
+        state: LanguageState,
+    ) -> tuple[set[str], dict[tuple[str, ...], tuple[str, UniversalPOS, dict[str, str], bool]]]:
+        custom_concepts: set[str] = set()
+        custom_forms: dict[tuple[str, ...], tuple[str, UniversalPOS, dict[str, str], bool]] = {}
+
+        def _words_tuple(text: str) -> tuple[str, ...]:
+            return tuple(w.lower() for w in text.replace("_", " ").split() if w)
+
         for cid, ov in state.overrides.items():
             if ov.kind in {"concept_remap", "coinage"} and ov.target_lexeme_id:
-                out.add(cid)
+                custom_concepts.add(cid)
+
         for lex in state.lexicon.values():
+            has_hints = any(
+                (lex.en_surface, lex.en_plural, lex.en_past, lex.en_participle)
+            )
+            is_custom_origin = any(
+                e.change_summary == "coined" or e.change_summary.startswith("compound:")
+                for e in lex.etymology
+            )
             for cid in lex.concepts:
                 if "|" not in cid:
                     continue
                 lemma_part, pos_part = cid.split("|", 1)
-                if pos_part.upper() == "PROPN" or (" " in lemma_part or "_" in lemma_part):
-                    out.add(cid)
-        return out
+                c_pos: UniversalPOS = pos_part.upper()  # type: ignore[assignment]
+                has_upper = any(ch.isupper() for ch in lemma_part)
+                if (
+                    c_pos == "PROPN"
+                    or " " in lemma_part
+                    or "_" in lemma_part
+                    or has_hints
+                    or has_upper
+                    or is_custom_origin
+                ):
+                    custom_concepts.add(cid)
+
+                base_words = _words_tuple(lemma_part)
+                surf_words = _words_tuple(lex.en_surface) if lex.en_surface else base_words
+                if not base_words:
+                    continue
+
+                if lex.en_surface and surf_words:
+                    custom_forms[surf_words] = (cid, c_pos, {}, False)
+                if lex.en_plural and c_pos == "NOUN":
+                    pl_words = _words_tuple(lex.en_plural)
+                    if pl_words:
+                        is_invar = pl_words == surf_words or pl_words == base_words
+                        if is_invar:
+                            custom_forms[pl_words] = (cid, "NOUN", {}, True)
+                        else:
+                            custom_forms[pl_words] = (cid, "NOUN", {"Number": "Plur"}, False)
+                if lex.en_past and c_pos == "VERB":
+                    past_words = _words_tuple(lex.en_past)
+                    if past_words:
+                        feats = (
+                            {"Tense": "Past"}
+                            if lex.en_past == lex.en_participle
+                            else {"Tense": "Past", "VerbForm": "Fin"}
+                        )
+                        custom_forms[past_words] = (cid, "VERB", feats, False)
+                if lex.en_participle and c_pos == "VERB" and lex.en_participle != lex.en_past:
+                    part_words = _words_tuple(lex.en_participle)
+                    if part_words:
+                        custom_forms[part_words] = (
+                            cid,
+                            "VERB",
+                            {"Tense": "Past", "VerbForm": "Part"},
+                            False,
+                        )
+
+                if (has_hints or has_upper or is_custom_origin) and c_pos in {"NOUN", "VERB", "ADJ"}:
+                    custom_forms.setdefault(base_words, (cid, c_pos, {}, False))
+                    if (
+                        c_pos == "NOUN"
+                        and not (lex.en_plural and _words_tuple(lex.en_plural) in {surf_words, base_words})
+                    ):
+                        reg_pl = base_words[:-1] + (base_words[-1] + "s",)
+                        custom_forms.setdefault(reg_pl, (cid, "NOUN", {"Number": "Plur"}, False))
+
+        return custom_concepts, custom_forms
 
     def _translate_english_parse(
         self,
@@ -441,8 +514,12 @@ class TranslationService:
         on_token_rendered: Callable[[RenderedTokenEvent], None] | None = None,
     ) -> TranslationOutput:
         target_state = self._get_lang(dst_key)
-        custom_cids = self._collect_custom_concepts(target_state)
-        ir = self._mwe.normalise(parse, custom_concepts=custom_cids or None)
+        custom_cids, custom_forms = self._collect_custom_concepts_and_forms(target_state)
+        ir = self._mwe.normalise(
+            parse,
+            custom_concepts=custom_cids or None,
+            custom_forms=custom_forms or None,
+        )
         return self._run_target_generation(
             ir,
             target_state,

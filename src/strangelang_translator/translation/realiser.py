@@ -6,6 +6,7 @@ from typing import Literal
 
 from lemminflect import getInflection
 
+from strangelang_translator.models.lexicon import Lexeme
 from strangelang_translator.models.state import LanguageState
 from strangelang_translator.translation.disambiguation import AsymmetryDetector, apply_manual_tags_to_ir
 from strangelang_translator.translation.generator import TranslationOutput
@@ -108,6 +109,36 @@ def _inflect_uk(lemma: str, tag: str, fallback_suffix: str) -> str:
     return lemma + fallback_suffix
 
 
+def _pluralise_english_surface(surface: str) -> str:
+    """Pluralise the head word of an English noun surface, preserving capitalisation."""
+    parts = surface.split()
+    if not parts:
+        return surface
+    last = parts[-1]
+    inf = _inflect_uk(last.lower(), "NNS", "s")
+    if last and last[0].isupper() and inf:
+        inf = inf[0].upper() + inf[1:]
+    parts[-1] = inf
+    return " ".join(parts)
+
+
+def _lookup_hint_lexeme(tok: TokenIR, source_state: LanguageState | None) -> Lexeme | None:
+    """Resolve source lexeme when English reverse-realisation hints may be present."""
+    if source_state is None:
+        return None
+    if tok.forced_lexeme_id and tok.forced_lexeme_id in source_state.lexicon:
+        return source_state.lexicon[tok.forced_lexeme_id]
+    cands = source_state.find_lexemes_by_concept(tok.concept_id, pos=tok.pos)
+    if not cands:
+        cands = source_state.find_lexemes_by_concept(tok.concept_id)
+    if not cands:
+        return None
+    for cand in cands:
+        if cand.en_surface or cand.en_plural or cand.en_past or cand.en_participle:
+            return cand
+    return cands[0]
+
+
 class EnglishRealiser:
     """Realises an abstract SentenceIR into grammatical British English prose."""
 
@@ -127,7 +158,7 @@ class EnglishRealiser:
         unresolved = [p for p in all_prompts if p.prompt_id not in tags]
         if unresolved and disambiguation_mode == "prompt_payload":
             preview_ir, _ = apply_manual_tags_to_ir(ir, all_prompts, tags, auto_fallback=True)
-            text = self._render_english(preview_ir)
+            text = self._render_english(preview_ir, source_state=source_state)
             return TranslationOutput(
                 status="needs_disambiguation",
                 text=text,
@@ -139,7 +170,7 @@ class EnglishRealiser:
         resolved_ir, applied = apply_manual_tags_to_ir(
             ir, all_prompts, tags, auto_fallback=(disambiguation_mode == "auto" or bool(tags))
         )
-        text = self._render_english(resolved_ir)
+        text = self._render_english(resolved_ir, source_state=source_state)
         return TranslationOutput(
             status="complete",
             text=text,
@@ -148,7 +179,7 @@ class EnglishRealiser:
             applied_tags={**tags, **applied},
         )
 
-    def _render_english(self, ir: SentenceIR) -> str:
+    def _render_english(self, ir: SentenceIR, source_state: LanguageState | None = None) -> str:
         root = ir.by_id(ir.root_id)
         if root is None:
             return ""
@@ -173,20 +204,25 @@ class EnglishRealiser:
 
         words: list[str] = []
         if subj is not None:
-            words.extend(self._realise_np(ir, subj, is_subject=True))
+            words.extend(self._realise_np(ir, subj, is_subject=True, source_state=source_state))
 
-        words.extend(self._realise_verb_phrase(root, subj, modal_aux=modal_aux))
+        words.extend(self._realise_verb_phrase(root, subj, modal_aux=modal_aux, source_state=source_state))
 
         if obj is not None:
-            words.extend(self._realise_np(ir, obj, is_subject=False))
+            words.extend(self._realise_np(ir, obj, is_subject=False, source_state=source_state))
 
         for obl in obls:
             prep = _ROLE_PREP.get(obl.semantic_role or "", "in")
             words.append(prep)
-            words.extend(self._realise_np(ir, obl, is_subject=False))
+            words.extend(self._realise_np(ir, obl, is_subject=False, source_state=source_state))
 
         for adv in advs:
-            words.append(adv.concept_id.split("|")[0].replace("_", " "))
+            adv_lex = _lookup_hint_lexeme(adv, source_state)
+            words.append(
+                adv_lex.en_surface
+                if (adv_lex and adv_lex.en_surface)
+                else adv.concept_id.split("|")[0].replace("_", " ")
+            )
 
         if not words:
             return ""
@@ -194,7 +230,13 @@ class EnglishRealiser:
         text = text[0].upper() + text[1:] + ir.punctuation
         return text
 
-    def _realise_np(self, ir: SentenceIR, tok: TokenIR, is_subject: bool) -> list[str]:
+    def _realise_np(
+        self,
+        ir: SentenceIR,
+        tok: TokenIR,
+        is_subject: bool,
+        source_state: LanguageState | None = None,
+    ) -> list[str]:
         if tok.pos == "PRON":
             case = "Nom" if is_subject else "Acc"
             pron_w = _PRONOUN_SURFACES.get((tok.concept_id, case))
@@ -202,14 +244,26 @@ class EnglishRealiser:
                 return [pron_w]
 
         lemma = tok.concept_id.split("|")[0].replace("_", " ")
+        src_lex = _lookup_hint_lexeme(tok, source_state)
+        base_surface = src_lex.en_surface if (src_lex and src_lex.en_surface) else lemma
         num = tok.features.get("Number", "Sing")
         if tok.pos == "NOUN" and num == "Plur":
-            noun_word = _inflect_uk(lemma, "NNS", "s")
+            if src_lex and src_lex.en_plural:
+                noun_word = src_lex.en_plural
+            else:
+                noun_word = _pluralise_english_surface(base_surface)
         else:
-            noun_word = lemma
+            noun_word = base_surface
 
         mods = [c for c in ir.children_of(tok.token_id) if c.dep_rel == "amod"]
-        adj_words = [m.concept_id.split("|")[0].replace("_", " ") for m in mods]
+        adj_words: list[str] = []
+        for m in mods:
+            m_lex = _lookup_hint_lexeme(m, source_state)
+            adj_words.append(
+                m_lex.en_surface
+                if (m_lex and m_lex.en_surface)
+                else m.concept_id.split("|")[0].replace("_", " ")
+            )
         poss = [c for c in ir.children_of(tok.token_id) if c.dep_rel == "nmod:poss"]
         dets = [c for c in ir.children_of(tok.token_id) if c.dep_rel == "det"]
 
@@ -221,7 +275,7 @@ class EnglishRealiser:
                 pw = _PRONOUN_SURFACES.get((p.concept_id, "Gen"), p.concept_id.split("|")[0])
                 pron_poss_words.append(pw)
             else:
-                nom_poss_words.extend(["of"] + self._realise_np(ir, p, is_subject=False))
+                nom_poss_words.extend(["of"] + self._realise_np(ir, p, is_subject=False, source_state=source_state))
 
         det_words = [d.concept_id.split("|")[0].replace("_", " ") for d in dets if d.concept_id not in {"the|DET", "a|DET"}]
 
@@ -248,9 +302,14 @@ class EnglishRealiser:
         verb: TokenIR,
         subj: TokenIR | None,
         modal_aux: TokenIR | None = None,
+        source_state: LanguageState | None = None,
     ) -> list[str]:
         raw_concept = verb.concept_id.split("|")[0]
-        parts = raw_concept.split("_")
+        src_lex = _lookup_hint_lexeme(verb, source_state)
+        if src_lex and src_lex.en_surface:
+            parts = src_lex.en_surface.split()
+        else:
+            parts = raw_concept.split("_")
         head_lemma = parts[0]
         particle = " ".join(parts[1:]) if len(parts) > 1 else ""
 
@@ -270,9 +329,9 @@ class EnglishRealiser:
             if neg:
                 out.append("not")
             if voice == "Pass":
-                out.extend(["be", self._participle(head_lemma)])
+                out.extend(["be", self._participle(head_lemma, lex=src_lex)])
             elif aspect == "Perf":
-                out.extend(["have", self._participle(head_lemma)])
+                out.extend(["have", self._participle(head_lemma, lex=src_lex)])
             else:
                 out.append(head_lemma)
         elif voice == "Pass":
@@ -280,13 +339,13 @@ class EnglishRealiser:
             out.extend(aux.split())
             if neg:
                 out.insert(1, "not")
-            out.append(self._participle(head_lemma))
+            out.append(self._participle(head_lemma, lex=src_lex))
         elif tense == "Fut":
             out.append("will")
             if neg:
                 out.append("not")
             if aspect == "Perf":
-                out.extend(["have", self._participle(head_lemma)])
+                out.extend(["have", self._participle(head_lemma, lex=src_lex)])
             else:
                 out.append(head_lemma)
         elif aspect == "Perf":
@@ -294,7 +353,7 @@ class EnglishRealiser:
             out.append(aux)
             if neg:
                 out.append("not")
-            out.append(self._participle(head_lemma))
+            out.append(self._participle(head_lemma, lex=src_lex))
         elif neg:
             if head_lemma == "be":
                 aux = ("was" if is_3sg else "were") if tense == "Past" else ("am" if person == "1" and number == "Sing" else ("is" if is_3sg else "are"))
@@ -304,7 +363,7 @@ class EnglishRealiser:
                 out.extend([do_aux, "not", head_lemma])
         else:
             if tense == "Past":
-                out.append(self._past_form(head_lemma, is_3sg))
+                out.append(self._past_form(head_lemma, is_3sg, lex=src_lex))
             elif head_lemma == "be":
                 if person == "1" and number == "Sing":
                     out.append("am")
@@ -322,7 +381,9 @@ class EnglishRealiser:
         return out
 
     @staticmethod
-    def _past_form(lemma: str, is_3sg: bool) -> str:
+    def _past_form(lemma: str, is_3sg: bool, lex: Lexeme | None = None) -> str:
+        if lex is not None and lex.en_past:
+            return lex.en_past
         if lemma == "be":
             return "was" if is_3sg else "were"
         if lemma in _IRREGULAR_PAST:
@@ -330,7 +391,9 @@ class EnglishRealiser:
         return _inflect_uk(lemma, "VBD", "ed")
 
     @staticmethod
-    def _participle(lemma: str) -> str:
+    def _participle(lemma: str, lex: Lexeme | None = None) -> str:
+        if lex is not None and lex.en_participle:
+            return lex.en_participle
         if lemma in _IRREGULAR_PARTICIPLE:
             return _IRREGULAR_PARTICIPLE[lemma]
         return _inflect_uk(lemma, "VBN", "ed")

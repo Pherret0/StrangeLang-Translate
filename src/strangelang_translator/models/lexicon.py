@@ -90,4 +90,8 @@ with warnings.catch_warnings():
         historical_spelling: str | None = None
         historical_irregular_spellings: dict[str, str] = Field(default_factory=dict)
         historical_base_ipa: list[str] | None = None
+        en_surface: str | None = None
+        en_plural: str | None = None
+        en_past: str | None = None
+        en_participle: str | None = None
         etymology: list[EtymologyStep] = Field(default_factory=list)

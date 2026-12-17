@@ -108,6 +108,26 @@ class LanguageState(BaseModel):
                 continue
             if concept_id in lex.concepts:
                 matches.append(lex)
+        if matches:
+            matches.sort(key=lambda l: l.frequency, reverse=True)
+            return matches
+
+        cid_low = concept_id.lower()
+        for ov_cid, ov_entry in self.overrides.items():
+            if (
+                ov_cid.lower() == cid_low
+                and ov_entry.kind in {"concept_remap", "coinage"}
+                and ov_entry.target_lexeme_id
+            ):
+                target = self.lexicon.get(ov_entry.target_lexeme_id)
+                if target is not None and (pos is None or target.pos == pos):
+                    return [target]
+
+        for lex in self.lexicon.values():
+            if pos is not None and lex.pos != pos:
+                continue
+            if any(c.lower() == cid_low for c in lex.concepts):
+                matches.append(lex)
         matches.sort(key=lambda l: l.frequency, reverse=True)
         return matches
 
