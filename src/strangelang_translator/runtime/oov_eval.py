@@ -14,7 +14,12 @@ from strangelang_translator.models.lexicon import (
     UniversalPOS,
     serialise_feature_key,
 )
-from strangelang_translator.models.morphosyntax import AffixRule, MorphParadigm, resolve_irregular_form
+from strangelang_translator.models.morphosyntax import (
+    AffixRule,
+    MorphParadigm,
+    apply_infix_to_stem,
+    resolve_irregular_form,
+)
 from strangelang_translator.models.phonology import FeatureEngine, get_feature_engine
 from strangelang_translator.models.state import LanguageState
 from strangelang_translator.runtime.sound_eval import (
@@ -119,12 +124,12 @@ def citation_feature_key(lex: Lexeme, paradigm: MorphParadigm | None = None) -> 
     return serialise_feature_key(lex.inherent_features)
 
 
-def select_grouped_affix_rules(
+def select_grouped_affix_rules_full(
     paradigm: MorphParadigm,
     target_features: dict[str, str],
     only_uncovered: bool = False,
-) -> tuple[list[AffixRule], list[AffixRule]]:
-    """Select winning prefix and suffix AffixRule objects ordered outwardly from the stem."""
+) -> tuple[list[AffixRule], list[AffixRule], list[AffixRule]]:
+    """Select winning prefix, infix, and suffix AffixRule objects ordered outwardly from the stem."""
     eff = dict(target_features)
     if "Case" in eff:
         avail_cases = {r.features.get("Case") for r in paradigm.affixes if "Case" in r.features}
@@ -148,8 +153,22 @@ def select_grouped_affix_rules(
         rules.sort(key=lambda r: (len(r.features), 1 if r.ipa else 0), reverse=True)
         selected.append(rules[0])
 
-    prefixes = sorted((r for r in selected if r.position == "prefix"), key=lambda r: r.slot)
+    # Prefixes order outwardly from stem: highest slot outermost, slot 1 closest to stem (3-2-1-STEM)
+    prefixes = sorted((r for r in selected if r.position == "prefix"), key=lambda r: r.slot, reverse=True)
+    infixes = sorted((r for r in selected if r.position == "infix"), key=lambda r: r.slot)
     suffixes = sorted((r for r in selected if r.position == "suffix"), key=lambda r: r.slot)
+    return prefixes, infixes, suffixes
+
+
+def select_grouped_affix_rules(
+    paradigm: MorphParadigm,
+    target_features: dict[str, str],
+    only_uncovered: bool = False,
+) -> tuple[list[AffixRule], list[AffixRule]]:
+    """Select winning prefix and suffix AffixRule objects ordered outwardly from the stem."""
+    prefixes, _, suffixes = select_grouped_affix_rules_full(
+        paradigm, target_features, only_uncovered=only_uncovered
+    )
     return prefixes, suffixes
 
 
@@ -157,6 +176,7 @@ def assemble_cell_with_boundaries(
     lex: Lexeme,
     paradigm: MorphParadigm,
     bundle: dict[str, str],
+    stress_rule: str = "initial",
 ) -> tuple[list[str], list[int], int]:
     """Assemble ``(full_ipa, morpheme_boundaries, prefix_len)`` for one paradigm cell."""
     merged = {**lex.inherent_features, **bundle}
@@ -166,11 +186,24 @@ def assemble_cell_with_boundaries(
         if covered == set(merged.keys()):
             return list(base_ipa), [], 0
         extra_feats = {k: v for k, v in merged.items() if k not in covered}
-        pref_rules, suf_rules = select_grouped_affix_rules(paradigm, extra_feats, only_uncovered=True)
+        pref_rules, infix_rules, suf_rules = select_grouped_affix_rules_full(
+            paradigm, extra_feats, only_uncovered=True
+        )
         stem = list(base_ipa)
     else:
-        pref_rules, suf_rules = select_grouped_affix_rules(paradigm, merged, only_uncovered=False)
+        pref_rules, infix_rules, suf_rules = select_grouped_affix_rules_full(
+            paradigm, merged, only_uncovered=False
+        )
         stem = paradigm.extract_stem(lex)
+
+    stem_bnds: list[int] = []
+    if infix_rules:
+        eng = get_feature_engine()
+        for irule in infix_rules:
+            stem, i_bnds = apply_infix_to_stem(
+                stem, irule.ipa, irule.infix_anchor, engine=eng, stress_rule=stress_rule
+            )
+            stem_bnds.extend(i_bnds)
 
     out: list[str] = []
     boundaries: list[int] = []
@@ -182,6 +215,8 @@ def assemble_cell_with_boundaries(
     prefix_len = len(out)
     if prefix_len > 0 and stem:
         boundaries.append(prefix_len)
+    for sb in stem_bnds:
+        boundaries.append(prefix_len + sb)
     out.extend(stem)
     for sf in suf_rules:
         if sf.ipa:

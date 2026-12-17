@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
 from strangelang_translator.models.lexicon import Lexeme, UniversalPOS, parse_feature_key, serialise_feature_key
+
+if TYPE_CHECKING:
+    from strangelang_translator.models.phonology import FeatureEngine
 
 
 class AffixRule(BaseModel):
     """A single bound affix slot rule within a morphological paradigm."""
 
     rule_id: str
-    position: Literal["prefix", "suffix"] = "suffix"
+    position: Literal["prefix", "suffix", "infix"] = "suffix"
     slot: int = 1
+    infix_anchor: Literal[
+        "after_onset", "before_coda", "after_first_vowel", "before_stressed_vowel"
+    ] | None = None
     ipa: list[str] = Field(default_factory=list)
     features: dict[str, str] = Field(default_factory=dict)
     conditioning_env: str | None = None
@@ -66,6 +72,46 @@ def resolve_irregular_form(
         return None
     gloss = [v.upper() for _, v in sorted(best_feats.items())]
     return list(lexeme.irregular_forms[best_irreg_key]), gloss, set(best_feats.keys())
+
+
+def apply_infix_to_stem(
+    stem: list[str],
+    infix_ipa: list[str],
+    anchor: str | None = None,
+    engine: FeatureEngine | None = None,
+    stress_rule: str = "initial",
+) -> tuple[list[str], list[int]]:
+    """Insert an infix into *stem* at a phonological landmark, returning ``(phones, boundaries)``."""
+    if not infix_ipa:
+        return list(stem), []
+    if not stem:
+        return list(infix_ipa), []
+    if engine is None:
+        from strangelang_translator.models.phonology import get_feature_engine
+
+        engine = get_feature_engine()
+
+    vowel_idxs = [i for i, p in enumerate(stem) if engine.matches(p, {"syl": True})]
+    eff_anchor = anchor or "after_onset"
+
+    if not vowel_idxs:
+        insert_pos = 1 if len(stem) >= 1 and eff_anchor in {"after_onset", "after_first_vowel"} else len(stem)
+    elif eff_anchor == "before_coda":
+        insert_pos = vowel_idxs[-1] + 1
+    elif eff_anchor == "after_first_vowel":
+        insert_pos = vowel_idxs[0] + 1
+    elif eff_anchor == "before_stressed_vowel":
+        from strangelang_translator.runtime.sound_eval import compute_stressed_vowel_indices
+
+        stressed = sorted(compute_stressed_vowel_indices(stem, stress_rule, engine))
+        insert_pos = stressed[0] if stressed else vowel_idxs[0]
+    else:  # "after_onset" (default: right after initial C*, right before first vowel)
+        insert_pos = vowel_idxs[0]
+
+    new_stem = stem[:insert_pos] + list(infix_ipa) + stem[insert_pos:]
+    raw_bnds = [insert_pos, insert_pos + len(infix_ipa)]
+    clean_bnds = sorted({b for b in raw_bnds if 0 < b < len(new_stem)})
+    return new_stem, clean_bnds
 
 
 def _effective_case_features(
@@ -154,6 +200,17 @@ class MorphParadigm(BaseModel):
             return list(lexeme.ipa[:-n])
         return list(lexeme.ipa)
 
+    def compact_slots(self) -> dict[tuple[str, int], int]:
+        """Normalise sparse or negative slot numbers to contiguous ``1..k`` per position."""
+        mapping: dict[tuple[str, int], int] = {}
+        for pos_kind in ("prefix", "suffix", "infix"):
+            unique_slots = sorted({r.slot for r in self.affixes if r.position == pos_kind})
+            for new_idx, old_slot in enumerate(unique_slots, start=1):
+                mapping[(pos_kind, old_slot)] = new_idx
+        for rule in self.affixes:
+            rule.slot = mapping.get((rule.position, rule.slot), 1)
+        return mapping
+
     def inflect_parts(
         self, lexeme: Lexeme, target_features: dict[str, str]
     ) -> tuple[list[str], list[str], list[str], list[str]]:
@@ -166,8 +223,16 @@ class MorphParadigm(BaseModel):
             if covered == set(merged_features.keys()):
                 return [], base_ipa, [], [v.upper() for _, v in sorted(target_features.items())]
             extra_feats = {k: v for k, v in merged_features.items() if k not in covered}
-            prefixes, suffixes, extra_gloss = self._select_affixes(extra_feats, only_uncovered=True)
-            return prefixes, base_ipa, suffixes, gloss + extra_gloss
+            pref_rules_x, infix_rules_x, suf_rules_x = self._select_affix_rules(
+                extra_feats, only_uncovered=True
+            )
+            stem_out = list(base_ipa)
+            for irule in infix_rules_x:
+                stem_out, _ = apply_infix_to_stem(stem_out, irule.ipa, irule.infix_anchor)
+            prefixes = [p for r in pref_rules_x for p in r.ipa]
+            suffixes = [p for r in suf_rules_x for p in r.ipa]
+            extra_gloss = [r.format_gloss() for r in (pref_rules_x + infix_rules_x + suf_rules_x)]
+            return prefixes, stem_out, suffixes, gloss + extra_gloss
 
         if lexeme.forms:
             mat = resolve_materialised_form(lexeme, target_features, self)
@@ -175,16 +240,30 @@ class MorphParadigm(BaseModel):
                 form_ipa, p_len, mat_gloss, covered_keys = mat
                 extra_feats = {k: v for k, v in merged_features.items() if k not in covered_keys}
                 # Attach uncovered higher-slot affixes only if paradigm defines an explicit rule for them
-                prefixes_x, suffixes_x, extra_gloss = self._select_affixes(extra_feats, only_uncovered=True)
+                pref_rules_x, infix_rules_x, suf_rules_x = self._select_affix_rules(
+                    extra_feats, only_uncovered=True
+                )
                 prefs = form_ipa[:p_len] if 0 < p_len <= len(form_ipa) else []
-                body = form_ipa[p_len:] if 0 < p_len <= len(form_ipa) else form_ipa
-                if prefixes_x or suffixes_x:
-                    # Only append uncovered affixes from slots not already present in the materialised form
+                body = form_ipa[p_len:] if 0 < p_len <= len(form_ipa) else list(form_ipa)
+                for irule in infix_rules_x:
+                    body, _ = apply_infix_to_stem(body, irule.ipa, irule.infix_anchor)
+                prefixes_x = [p for r in pref_rules_x for p in r.ipa]
+                suffixes_x = [p for r in suf_rules_x for p in r.ipa]
+                extra_gloss = [r.format_gloss() for r in (pref_rules_x + infix_rules_x + suf_rules_x)]
+                if prefixes_x or infix_rules_x or suffixes_x:
+                    # Outermost new prefixes precede existing prefixes; outer suffixes follow body
                     return prefixes_x + prefs, body, suffixes_x, mat_gloss + extra_gloss
                 return prefs, body, [], mat_gloss
 
         stem = self.extract_stem(lexeme)
-        prefixes, suffixes, gloss = self._select_affixes(merged_features, only_uncovered=False)
+        pref_rules, infix_rules, suf_rules = self._select_affix_rules(
+            merged_features, only_uncovered=False
+        )
+        for irule in infix_rules:
+            stem, _ = apply_infix_to_stem(stem, irule.ipa, irule.infix_anchor)
+        prefixes = [p for r in pref_rules for p in r.ipa]
+        suffixes = [p for r in suf_rules for p in r.ipa]
+        gloss = [r.format_gloss() for r in (pref_rules + infix_rules + suf_rules)]
         return prefixes, stem, suffixes, gloss
 
     def inflect(self, lexeme: Lexeme, target_features: dict[str, str]) -> tuple[list[str], list[str]]:
@@ -192,9 +271,9 @@ class MorphParadigm(BaseModel):
         prefixes, stem, suffixes, gloss = self.inflect_parts(lexeme, target_features)
         return prefixes + stem + suffixes, gloss
 
-    def _select_affixes(
+    def _select_affix_rules(
         self, target_features: dict[str, str], only_uncovered: bool = False
-    ) -> tuple[list[str], list[str], list[str]]:
+    ) -> tuple[list[AffixRule], list[AffixRule], list[AffixRule]]:
         effective_features = _effective_case_features(target_features, self.affixes)
 
         slot_candidates: dict[tuple[str, int], list[AffixRule]] = {}
@@ -212,15 +291,21 @@ class MorphParadigm(BaseModel):
             rules.sort(key=lambda r: (len(r.features), 1 if r.ipa else 0), reverse=True)
             selected.append(rules[0])
 
-        prefixes: list[str] = []
-        suffixes: list[str] = []
-        gloss: list[str] = []
-        for rule in sorted((r for r in selected if r.position == "prefix"), key=lambda r: r.slot):
-            prefixes.extend(rule.ipa)
-            gloss.append(rule.format_gloss())
-        for rule in sorted((r for r in selected if r.position == "suffix"), key=lambda r: r.slot):
-            suffixes.extend(rule.ipa)
-            gloss.append(rule.format_gloss())
+        # Prefixes order outwardly from stem: highest slot outermost, slot 1 closest to stem (3-2-1-STEM)
+        prefixes = sorted((r for r in selected if r.position == "prefix"), key=lambda r: r.slot, reverse=True)
+        infixes = sorted((r for r in selected if r.position == "infix"), key=lambda r: r.slot)
+        suffixes = sorted((r for r in selected if r.position == "suffix"), key=lambda r: r.slot)
+        return prefixes, infixes, suffixes
+
+    def _select_affixes(
+        self, target_features: dict[str, str], only_uncovered: bool = False
+    ) -> tuple[list[str], list[str], list[str]]:
+        pref_rules, infix_rules, suf_rules = self._select_affix_rules(
+            target_features, only_uncovered=only_uncovered
+        )
+        prefixes = [p for r in pref_rules for p in r.ipa]
+        suffixes = [p for r in suf_rules for p in r.ipa]
+        gloss = [r.format_gloss() for r in (pref_rules + infix_rules + suf_rules)]
         return prefixes, suffixes, gloss
 
     def required_dimensions(self) -> dict[str, set[str]]:
