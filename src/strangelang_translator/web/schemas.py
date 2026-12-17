@@ -19,6 +19,8 @@ class TranslatorCapabilitiesResponse(BaseModel):
     pack_idle_ttl_seconds: int
     kaikki_offline_mounted: bool
     live_kaikki_enabled: bool
+    parser_model: str = "en_core_web_md"
+    parser_backend: str = "cpu"
 
 
 class LanguageSummary(BaseModel):

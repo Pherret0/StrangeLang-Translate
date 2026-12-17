@@ -191,6 +191,8 @@ class CompiledSlangBundle:
     def create_translation_service(
         self,
         parser_name: str = "spacy",
+        parser_model: str | None = None,
+        trf_backend: str = "auto",
         domain_resolver: DomainResolver | None = None,
         pronunciation_resolver: PronunciationResolver | None = None,
         kaikki_offline_db: Path | None = None,
@@ -226,4 +228,6 @@ class CompiledSlangBundle:
             domain_resolver=resolver,
             pronunciation_resolver=pron_res,
             parser_name=parser_name,
+            parser_model=parser_model,
+            trf_backend=trf_backend,
         )

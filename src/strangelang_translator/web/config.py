@@ -63,12 +63,16 @@ class TranslatorWebConfig(BaseModel):
     admin_metrics_token: str | None = None
     trust_proxy_headers: bool = False
     static_dir: Path | None = None
+    spacy_model: str = "en_core_web_md"
+    trf_backend: str = "auto"
 
     @classmethod
     def from_env(cls) -> TranslatorWebConfig:
         k_db_raw = os.environ.get("KAIKKI_OFFLINE_DB", "").strip()
         cache_raw = os.environ.get("STRANGELANG_CACHE_DIR", "").strip()
         token_raw = os.environ.get("ADMIN_METRICS_TOKEN", "").strip()
+        model_raw = os.environ.get("STRANGELANG_SPACY_MODEL", "").strip()
+        backend_raw = os.environ.get("STRANGELANG_TRF_BACKEND", "").strip().lower()
         return cls(
             packs_dir=_default_packs_dir(),
             allow_pack_upload=_parse_bool(os.environ.get("ALLOW_PACK_UPLOAD"), True),
@@ -88,4 +92,6 @@ class TranslatorWebConfig(BaseModel):
             admin_metrics_token=token_raw or None,
             trust_proxy_headers=_parse_bool(os.environ.get("TRUST_PROXY_HEADERS"), False),
             static_dir=_default_static_dir(),
+            spacy_model=model_raw or "en_core_web_md",
+            trf_backend=backend_raw or "auto",
         )

@@ -21,6 +21,20 @@ web = [
     "uvicorn[standard]>=0.32",
     "python-multipart>=0.0.12",
 ]
+trf = [
+    "torch>=2.5,<2.16",
+    "spacy-curated-transformers>=0.3.1",
+    "onnx>=1.17",
+    "onnxscript>=0.2",
+    "onnxruntime>=1.20",
+]
+trf-dml = [
+    "torch>=2.5,<2.16",
+    "spacy-curated-transformers>=0.3.1",
+    "onnx>=1.17",
+    "onnxscript>=0.2",
+    "onnxruntime-directml>=1.20",
+]
 dev = [
     "pytest>=8.3",
     "httpx>=0.28",

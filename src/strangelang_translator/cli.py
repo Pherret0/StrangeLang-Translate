@@ -32,6 +32,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         os.environ["PACK_IDLE_TTL_SECONDS"] = str(args.pack_idle_ttl)
     if args.static_dir:
         os.environ["STRANGELANG_STATIC_DIR"] = str(args.static_dir)
+    if args.spacy_model:
+        os.environ["STRANGELANG_SPACY_MODEL"] = str(args.spacy_model)
+    if args.trf_backend:
+        os.environ["STRANGELANG_TRF_BACKEND"] = str(args.trf_backend)
 
     from strangelang_translator.web.app import create_app
 
@@ -99,6 +103,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_serve.add_argument("--pack-idle-ttl", type=int, default=None, help="Ephemeral pack idle TTL in seconds.")
     p_serve.add_argument("--static-dir", type=Path, default=None, help="Built frontend static directory.")
+    p_serve.add_argument(
+        "--spacy-model",
+        default=None,
+        help="spaCy English parser model (default en_core_web_md; optional en_core_web_trf / en_core_web_lg).",
+    )
+    p_serve.add_argument(
+        "--trf-backend",
+        default=None,
+        choices=["auto", "onnx_dml", "onnx_cuda", "onnx_cpu", "pytorch"],
+        help="Execution backend for en_core_web_trf (default auto: DirectML/CUDA/ONNX CPU).",
+    )
     p_serve.set_defaults(func=_cmd_serve)
 
     p_kaikki = sub.add_parser(

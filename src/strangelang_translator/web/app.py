@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from strangelang_translator import __version__
 from strangelang_translator.models.lexicon import LexicalRegister
 from strangelang_translator.pack.loader import SecurityError
+from strangelang_translator.translation.parsers import peek_spacy_backend
 from strangelang_translator.web.config import TranslatorWebConfig
 from strangelang_translator.web.pack_store import (
     LoadedPackEntry,
@@ -152,6 +153,8 @@ def create_app(
             pack_idle_ttl_seconds=cfg.pack_idle_ttl_seconds,
             kaikki_offline_mounted=mounted,
             live_kaikki_enabled=cfg.enable_live_kaikki,
+            parser_model=cfg.spacy_model,
+            parser_backend=peek_spacy_backend(cfg.spacy_model, cfg.trf_backend),
         )
 
     @app.get("/api/metrics")
@@ -191,6 +194,8 @@ def create_app(
                     "kaikki_session_rate_limit": cfg.kaikki_session_rate_limit,
                     "kaikki_ip_rate_limit": cfg.kaikki_ip_rate_limit,
                     "kaikki_global_rps": cfg.kaikki_global_rps,
+                    "parser_model": cfg.spacy_model,
+                    "parser_backend": peek_spacy_backend(cfg.spacy_model, cfg.trf_backend),
                 },
             }
         )

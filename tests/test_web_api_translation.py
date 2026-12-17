@@ -153,3 +153,10 @@ def test_web_api_translation_ipa_ambiguity_propn_and_file_upload(tmp_path: Path)
     assert fb["ipa"]
     assert fb["filename"] == "passage.txt"
     assert "gloss" not in fb
+
+    # 6. /api/config exposes active parser model & backend (defaulting to en_core_web_md)
+    r_cfg = client.get("/api/config")
+    assert r_cfg.status_code == 200
+    cfg_json = r_cfg.json()
+    assert cfg_json["parser_model"] == "en_core_web_md"
+    assert cfg_json["parser_backend"] == "cpu"

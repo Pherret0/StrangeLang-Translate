@@ -434,7 +434,13 @@ class ConlangGenerator:
                 if c.dep_rel == "det" and c.concept_id not in {"the|DET", "a|DET"}
             ]
 
-            non_vocative = tok.dep_rel not in {"vocative", "npadvmod", "discourse"}
+            is_verbless_vocative_appos = (
+                tok.dep_rel == "appos" and not any(t.pos == "VERB" for t in ir.tokens)
+            )
+            non_vocative = (
+                tok.dep_rel not in {"vocative", "npadvmod", "discourse"}
+                and not is_verbless_vocative_appos
+            )
             is_titled_propn = (
                 tok.pos == "PROPN"
                 and non_vocative

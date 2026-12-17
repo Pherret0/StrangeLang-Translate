@@ -9,6 +9,8 @@ export interface TranslatorCapabilities {
   pack_idle_ttl_seconds: number;
   kaikki_offline_mounted: boolean;
   live_kaikki_enabled: boolean;
+  parser_model?: string;
+  parser_backend?: string;
 }
 
 export interface LanguageSummary {

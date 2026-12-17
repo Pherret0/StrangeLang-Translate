@@ -72,6 +72,8 @@ class PackStore:
 
     def _make_service(self, bundle: CompiledSlangBundle) -> TranslationService:
         return bundle.create_translation_service(
+            parser_model=self.config.spacy_model,
+            trf_backend=self.config.trf_backend,
             kaikki_offline_db=self.config.kaikki_offline_db,
             allow_live_kaikki=self.config.enable_live_kaikki,
             cache_dir=self.config.cache_dir,

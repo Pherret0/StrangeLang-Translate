@@ -98,6 +98,8 @@ class TranslationService:
         domain_resolver: DomainResolver | None = None,
         pronunciation_resolver: PronunciationResolver | None = None,
         parser_name: str = "spacy",
+        parser_model: str | None = None,
+        trf_backend: str = "auto",
     ) -> None:
         self.languages = languages
         self.reverse_indexes = reverse_indexes or {
@@ -115,7 +117,14 @@ class TranslationService:
             licence_policy=dataset_licence_policy
         )
         self.lexical_resolver: LexicalMetadataResolver = self.pronunciation_resolver._meta_resolver
-        self._parser = get_parser(parser_name)
+        if parser_name.lower() == "spacy":
+            self._parser = get_parser(
+                parser_name,
+                model_name=parser_model,
+                trf_backend=trf_backend,
+            )
+        else:
+            self._parser = get_parser(parser_name)
         if hasattr(self._parser, "_lexical_resolver"):
             self._parser._lexical_resolver = self.lexical_resolver  # type: ignore[attr-defined]
         self._mwe = MWENormaliser()
@@ -281,11 +290,18 @@ class TranslationService:
             segmented_con: list[list[str]] = []
             total_sentences = 0
             if src_key.lower() == "english":
-                for para in raw_paragraphs:
-                    parses = self._parser.parse(para)
-                    if parses:
-                        segmented_en.append(parses)
-                        total_sentences += len(parses)
+                if hasattr(self._parser, "parse_paragraphs"):
+                    batch_parses = self._parser.parse_paragraphs(raw_paragraphs)
+                    for parses in batch_parses:
+                        if parses:
+                            segmented_en.append(parses)
+                            total_sentences += len(parses)
+                else:
+                    for para in raw_paragraphs:
+                        parses = self._parser.parse(para)
+                        if parses:
+                            segmented_en.append(parses)
+                            total_sentences += len(parses)
             else:
                 for para in raw_paragraphs:
                     sents = _split_conlang_sentences(para)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 from strangelang_translator.models.lexicon import UniversalPOS
 
@@ -46,8 +46,9 @@ def register_parser(name: str, cls: type) -> None:
     _PARSER_REGISTRY[name.lower()] = cls
 
 
-def get_parser(name: str = "spacy") -> NLPParserProtocol:
+def get_parser(name: str = "spacy", **kwargs: Any) -> NLPParserProtocol:
     key = name.lower()
     if key not in _PARSER_REGISTRY:
         raise KeyError(f"Unknown NLP parser '{name}'. Registered: {sorted(_PARSER_REGISTRY.keys())}")
-    return _PARSER_REGISTRY[key]()
+    filtered = {k: v for k, v in kwargs.items() if v is not None}
+    return _PARSER_REGISTRY[key](**filtered)

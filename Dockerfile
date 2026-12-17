@@ -10,12 +10,16 @@ RUN npm run build
 FROM python:3.13-slim AS runtime
 
 ARG PREBAKE_DICTIONARIES=true
+ARG SPACY_MODEL=en_core_web_md
+ARG INSTALL_TRF=false
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     STRANGELANG_PACKS_DIR=/packs \
     STRANGELANG_CACHE_DIR=/var/cache/strangelang \
     STRANGELANG_STATIC_DIR=/app/static \
+    STRANGELANG_SPACY_MODEL=${SPACY_MODEL} \
+    STRANGELANG_TRF_BACKEND=auto \
     ALLOW_PACK_UPLOAD=true \
     PACK_IDLE_TTL_SECONDS=1800 \
     MAX_UPLOADED_PACKS=32 \
@@ -34,8 +38,12 @@ WORKDIR /app
 COPY pyproject.toml LICENSE README.md THIRD_PARTY_LICENSES.md ./
 COPY src/ ./src/
 
-RUN pip install --no-cache-dir ".[web]" \
-    && python -m spacy download en_core_web_sm \
+RUN if [ "$INSTALL_TRF" = "true" ]; then \
+        pip install --no-cache-dir ".[web,trf]"; \
+    else \
+        pip install --no-cache-dir ".[web]"; \
+    fi \
+    && python -m spacy download "${SPACY_MODEL}" \
     && mkdir -p /packs /var/cache/strangelang /data /app/static
 
 # Optionally pre-bake ONLY permissive offline dictionaries (Britfone MIT, CMUdict, WordNet 3.0).

@@ -29,6 +29,31 @@ function resolveInitialTheme(): ThemeMode {
   return "light";
 }
 
+function formatParserBadge(model?: string, backend?: string): string | null {
+  if (!model) return null;
+  const shortModel =
+    model === "en_core_web_trf"
+      ? "Transformer"
+      : model === "en_core_web_md"
+        ? "Medium"
+        : model === "en_core_web_lg"
+          ? "Large"
+          : model === "en_core_web_sm"
+            ? "Small"
+            : model;
+  const shortBackend =
+    backend === "onnx_dml"
+      ? "DirectML GPU"
+      : backend === "onnx_cuda"
+        ? "CUDA GPU"
+        : backend === "onnx_cpu"
+          ? "ONNX CPU"
+          : backend === "pytorch"
+            ? "PyTorch CPU"
+            : "CPU";
+  return `Parser: ${shortModel} (${shortBackend})`;
+}
+
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<ThemeMode>(resolveInitialTheme);
   const [capabilities, setCapabilities] = useState<TranslatorCapabilities>(DEFAULT_CAPABILITIES);
@@ -144,6 +169,14 @@ export const App: React.FC = () => {
           <span className="sl-badge-oss">Read-Only .slang Runtime</span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+          {capabilities.parser_model && (
+            <span
+              className="sl-badge-oss"
+              title={`Active parser: ${capabilities.parser_model} (${capabilities.parser_backend ?? "cpu"})`}
+            >
+              {formatParserBadge(capabilities.parser_model, capabilities.parser_backend)}
+            </span>
+          )}
           <button
             type="button"
             className="sl-btn"
