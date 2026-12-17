@@ -397,6 +397,8 @@ class SyntaxProfile(BaseModel):
     )
     possessive_cooccurs_with_article: bool = False
     title_takes_article: bool = False
+    unregistered_proper_noun_case: Literal["indeclinable", "assimilated", "all"] = "indeclinable"
+    proper_noun_takes_article: Literal["none", "non_vocative"] = "none"
     indefinite_article_in_plural: bool = False
     ordinal_format: str | None = None
     obligatory_categories: list[str] = Field(default_factory=list)

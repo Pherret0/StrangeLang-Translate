@@ -415,6 +415,21 @@ class TranslationService:
         finally:
             end_kaikki_request_scope(tok_scope)
 
+    @staticmethod
+    def _collect_custom_concepts(state: LanguageState) -> set[str]:
+        out: set[str] = set()
+        for cid, ov in state.overrides.items():
+            if ov.kind in {"concept_remap", "coinage"} and ov.target_lexeme_id:
+                out.add(cid)
+        for lex in state.lexicon.values():
+            for cid in lex.concepts:
+                if "|" not in cid:
+                    continue
+                lemma_part, pos_part = cid.split("|", 1)
+                if pos_part.upper() == "PROPN" or (" " in lemma_part or "_" in lemma_part):
+                    out.add(cid)
+        return out
+
     def _translate_english_parse(
         self,
         parse: RawUDParse,
@@ -425,8 +440,9 @@ class TranslationService:
         register: LexicalRegister | None = None,
         on_token_rendered: Callable[[RenderedTokenEvent], None] | None = None,
     ) -> TranslationOutput:
-        ir = self._mwe.normalise(parse)
         target_state = self._get_lang(dst_key)
+        custom_cids = self._collect_custom_concepts(target_state)
+        ir = self._mwe.normalise(parse, custom_concepts=custom_cids or None)
         return self._run_target_generation(
             ir,
             target_state,

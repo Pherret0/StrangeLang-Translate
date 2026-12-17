@@ -277,7 +277,11 @@ def select_productive_class_for_new_word(
 ) -> tuple[str, list[str]]:
     """Select the best-matching open (productive) inflection class for an unseen runtime word."""
     eng = engine or get_feature_engine()
-    all_pars = [p for p in state.paradigms.values() if p.pos == pos]
+    eff_pos: UniversalPOS = pos
+    all_pars = [p for p in state.paradigms.values() if p.pos == eff_pos]
+    if not all_pars and pos == "PROPN":
+        eff_pos = "NOUN"
+        all_pars = [p for p in state.paradigms.values() if p.pos == eff_pos]
     if not all_pars:
         return "default", []
 
@@ -288,7 +292,7 @@ def select_productive_class_for_new_word(
     member_counts = Counter(
         lx.inflection_class
         for lx in state.lexicon.values()
-        if lx.pos == pos and lx.register != "archaic"
+        if lx.pos == eff_pos and lx.register != "archaic"
     )
     best_cls = open_pars[0].inflection_class
     best_score = (-1.0, -1)
@@ -306,6 +310,65 @@ def select_productive_class_for_new_word(
 
     all_cls_names = [p.inflection_class for p in all_pars]
     return best_cls, (all_cls_names if len(all_cls_names) > 1 else [])
+
+
+def match_assimilated_proper_noun_paradigm(
+    state: LanguageState,
+    ipa: list[str],
+    engine: FeatureEngine | None = None,
+) -> MorphParadigm | None:
+    """Return a matching case-marking paradigm for an unregistered proper name, else None."""
+    if not ipa:
+        return None
+    eng = engine or get_feature_engine()
+    propn_pars = [p for p in state.paradigms.values() if p.pos == "PROPN" and any("Case" in a.features for a in p.affixes)]
+    eff_pos: UniversalPOS = "PROPN" if propn_pars else "NOUN"
+    cand_pars = propn_pars or [
+        p for p in state.paradigms.values() if p.pos == "NOUN" and any("Case" in a.features for a in p.affixes)
+    ]
+    if not cand_pars:
+        return None
+
+    member_counts = Counter(
+        lx.inflection_class
+        for lx in state.lexicon.values()
+        if lx.pos in {"NOUN", "PROPN"} and lx.register != "archaic"
+    )
+    finals_by_class: dict[str, set[str]] = {}
+    for lx in state.lexicon.values():
+        if lx.pos in {"NOUN", "PROPN"} and lx.register != "archaic" and lx.ipa:
+            finals_by_class.setdefault(lx.inflection_class, set()).add(lx.ipa[-1])
+
+    final_p = ipa[-1]
+    is_vowel = eng.matches(final_p, {"syl": True})
+    base_v = final_p.rstrip("ː")
+
+    best_par: MorphParadigm | None = None
+    best_score: tuple[float, int] = (0.0, -1)
+    for par in cand_pars:
+        match_score = 0.0
+        strip = par.stem_strip_ipa
+        if strip and len(ipa) >= len(strip) and ipa[-len(strip) :] == strip:
+            match_score = max(match_score, 2.5)
+        for c in par.stem_conditioning:
+            if stem_matches_conditioning(ipa, c, eng):
+                match_score = max(match_score, 2.0 if c.startswith("final_phone:") else 1.5)
+        if match_score == 0.0:
+            par_finals = finals_by_class.get(par.inflection_class, set())
+            if is_vowel:
+                if final_p in par_finals or any(
+                    eng.matches(p, {"syl": True}) and p.rstrip("ː") == base_v for p in par_finals
+                ):
+                    match_score = 1.0
+            else:
+                if any(not eng.matches(p, {"syl": True}) for p in par_finals):
+                    match_score = 1.0
+        if match_score > 0.0:
+            key = (match_score, member_counts.get(par.inflection_class, 0))
+            if key > best_score:
+                best_score = key
+                best_par = par
+    return best_par
 
 
 def evolve_oov_cells_forward(

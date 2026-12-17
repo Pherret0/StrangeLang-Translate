@@ -476,7 +476,11 @@ def _repair_ud_parse(parse: RawUDParse) -> list[RawUDToken]:
 class MWENormaliser:
     """Transforms a RawUDParse into an abstract SentenceIR."""
 
-    def normalise(self, parse: RawUDParse) -> SentenceIR:
+    def normalise(
+        self,
+        parse: RawUDParse,
+        custom_concepts: set[str] | None = None,
+    ) -> SentenceIR:
         tokens = _repair_ud_parse(parse)
         absorbed_ids: set[int] = set()
         merged_concepts: dict[int, tuple[str, str]] = {}
@@ -485,6 +489,74 @@ class MWENormaliser:
         pos_overrides: dict[int, UniversalPOS] = {}
         semantic_roles: dict[int, str] = {}
         reparent: dict[int, tuple[int, str]] = {}
+
+        # 0. Multi-word registered exonyms / custom concepts & single-word custom PROPN hints
+        if custom_concepts:
+            mw_by_len: dict[int, dict[tuple[str, ...], tuple[str, UniversalPOS]]] = {}
+            single_propn: dict[str, str] = {}
+            for cid in custom_concepts:
+                if "|" not in cid:
+                    continue
+                raw_lemma, raw_pos = cid.split("|", 1)
+                c_pos = raw_pos.upper()
+                words = tuple(w.lower() for w in raw_lemma.replace("_", " ").split() if w)
+                if len(words) >= 2:
+                    if c_pos == "VERB" and len(words) == 2 and words in PHRASAL_VERBS:
+                        continue
+                    if c_pos in {"PROPN", "NOUN", "ADJ", "ADV", "VERB"}:
+                        mw_by_len.setdefault(len(words), {})[words] = (cid, c_pos)  # type: ignore[assignment]
+                elif len(words) == 1 and c_pos == "PROPN":
+                    single_propn.setdefault(words[0], cid)
+
+            if mw_by_len:
+                lengths = sorted(mw_by_len.keys(), reverse=True)
+                i = 0
+                while i < len(tokens):
+                    if tokens[i].token_id in absorbed_ids:
+                        i += 1
+                        continue
+                    matched_span = False
+                    for span_len in lengths:
+                        if i + span_len > len(tokens):
+                            continue
+                        span_toks = tokens[i : i + span_len]
+                        if any(st.token_id in absorbed_ids for st in span_toks):
+                            continue
+                        key_low = tuple(st.text.lower() for st in span_toks)
+                        hit = mw_by_len[span_len].get(key_low)
+                        if hit is None:
+                            continue
+                        canon_cid, canon_pos = hit
+                        span_ids = {st.token_id for st in span_toks}
+                        head_tok = next(
+                            (st for st in span_toks if st.head_id not in span_ids),
+                            span_toks[-1],
+                        )
+                        for st in span_toks:
+                            if st.token_id != head_tok.token_id:
+                                absorbed_ids.add(st.token_id)
+                        for other in tokens:
+                            if other.token_id not in span_ids and other.head_id in span_ids:
+                                reparent[other.token_id] = (head_tok.token_id, other.dep_rel)
+                        merged_concepts[head_tok.token_id] = (
+                            canon_cid,
+                            " ".join(st.text for st in span_toks),
+                        )
+                        pos_overrides[head_tok.token_id] = canon_pos
+                        i += span_len
+                        matched_span = True
+                        break
+                    if not matched_span:
+                        i += 1
+
+            if single_propn:
+                for tok in tokens:
+                    if tok.token_id in absorbed_ids or tok.token_id in merged_concepts:
+                        continue
+                    canon_cid = single_propn.get(tok.text.lower())
+                    if canon_cid is not None and tok.upos in {"NOUN", "PROPN"}:
+                        pos_overrides[tok.token_id] = "PROPN"
+                        merged_concepts[tok.token_id] = (canon_cid, tok.text)
 
         # 1. Idiom check: "kick the bucket" -> die|VERB
         lemmas_seq = [t.lemma for t in tokens]
@@ -638,6 +710,14 @@ class MWENormaliser:
                 span = t.text
                 pos = eff_pos
 
+            propn_lit: str | None = None
+            if eff_pos == "PROPN":
+                propn_lit = (
+                    cid.split("|", 1)[0].replace("_", " ")
+                    if t.token_id in merged_concepts
+                    else t.text
+                )
+
             ir_tokens.append(
                 TokenIR(
                     token_id=new_id,
@@ -649,7 +729,7 @@ class MWENormaliser:
                     underspecified_features=under,
                     semantic_role=semantic_roles.get(t.token_id),
                     source_span=span,
-                    proper_noun_literal=t.text if eff_pos == "PROPN" else None,
+                    proper_noun_literal=propn_lit,
                 )
             )
 

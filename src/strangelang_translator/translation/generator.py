@@ -9,7 +9,7 @@ from typing import Any, Callable, Literal
 from pydantic import BaseModel, Field
 
 from strangelang_translator.models.lexicon import LexicalRegister, Lexeme, UniversalPOS
-from strangelang_translator.models.morphosyntax import resolve_irregular_form
+from strangelang_translator.models.morphosyntax import MorphParadigm, resolve_irregular_form
 from strangelang_translator.models.phonology import IPASegmenter, get_feature_engine
 from strangelang_translator.models.state import LanguageState
 from strangelang_translator.orthography.surface import render_lexeme_surface
@@ -20,6 +20,7 @@ from strangelang_translator.runtime.oov_eval import (
     adapt_loan_phones,
     deterministic_unit_float,
     evolve_oov_cells_forward,
+    match_assimilated_proper_noun_paradigm,
     materialise_lexeme_forms,
     select_productive_class_for_new_word,
 )
@@ -463,6 +464,15 @@ class ConlangGenerator:
                 if is_titled_propn and "Definiteness=Def" not in target.syntax.analytic_markers:
                     comp_title_def = True
 
+            if (
+                target.syntax.proper_noun_takes_article == "non_vocative"
+                and tok.pos == "PROPN"
+                and non_vocative
+                and "Definiteness" not in tok_feats
+                and not explicit_dets
+            ):
+                tok_feats["Definiteness"] = "Def"
+
             force_analytic = (
                 sem_role is not None
                 and tok_feats.get("PossForm") == "Analytic"
@@ -473,10 +483,22 @@ class ConlangGenerator:
             if force_analytic:
                 has_morph_case = False
                 acc_feats = {**tok_feats, "Case": "Acc"}
-                if self._marks_case_morphologically(target, head_lex, tok.pos, acc_feats, "Acc"):
+                if tok.pos == "PROPN" and head_lex is None:
+                    unreg_par = self._unregistered_propn_paradigm(tok, target)
+                    if unreg_par is not None and any(a.features.get("Case") == "Acc" for a in unreg_par.affixes):
+                        tok_feats["Case"] = "Acc"
+                    else:
+                        tok_feats["Case"] = "Nom"
+                elif self._marks_case_morphologically(target, head_lex, tok.pos, acc_feats, "Acc"):
                     tok_feats["Case"] = "Acc"
                 else:
                     tok_feats["Case"] = "Nom"
+            elif tok.pos == "PROPN" and head_lex is None:
+                unreg_par = self._unregistered_propn_paradigm(tok, target)
+                has_morph_case = bool(
+                    unreg_par is not None
+                    and any(a.features.get("Case") == role_case for a in unreg_par.affixes)
+                )
             else:
                 has_morph_case = self._marks_case_morphologically(
                     target, head_lex, tok.pos, tok_feats, role_case
@@ -612,19 +634,32 @@ class ConlangGenerator:
                 if det_id is not None:
                     det_lex = target.find_lexeme_by_id_or_concept(det_id, pos="DET")
                     if det_lex:
-                        d_surf = render_lexeme_surface(target, det_lex, {}, det_lex.ipa)
+                        det_feats = {"Case": role_case, "Number": num_val}
+                        det_par = target.get_paradigm("DET", det_lex.inflection_class)
+                        d_feat_tags: list[str] = []
+                        if det_par is not None:
+                            d_prefs, d_stem, d_sufs, d_feat_tags = det_par.inflect_parts(det_lex, det_feats)
+                            d_ipa_list = d_prefs + d_stem + d_sufs
+                        else:
+                            d_irreg = resolve_irregular_form(det_lex, det_feats)
+                            if d_irreg is not None:
+                                d_ipa_list = d_irreg[0]
+                                d_feat_tags = list(d_irreg[1])
+                            else:
+                                d_ipa_list = list(det_lex.ipa)
+                        d_surf = render_lexeme_surface(target, det_lex, det_feats, d_ipa_list)
                         d_tag = "DEF" if def_val == "Def" else "INDF"
                         det_items.append(
                             (
                                 d_surf,
-                                "".join(det_lex.ipa),
+                                "".join(d_ipa_list),
                                 RenderedTokenEvent(
                                     surface=d_surf,
-                                    ipa="".join(det_lex.ipa),
+                                    ipa="".join(d_ipa_list),
                                     concept_id=det_id,
                                     pos="DET",
                                     root_label=d_tag,
-                                    feature_tags=[],
+                                    feature_tags=d_feat_tags,
                                     is_analytic_marker=True,
                                 ),
                             )
@@ -1063,35 +1098,8 @@ class ConlangGenerator:
                     cluster.insert(0, neg_item)
         return cluster
 
-    def _resolve_lexeme(
-        self, tok: TokenIR, features: dict[str, str], target: LanguageState
-    ) -> Lexeme | None:
-        if tok.forced_lexeme_id and tok.forced_lexeme_id in target.lexicon:
-            return target.lexicon[tok.forced_lexeme_id]
-
-        if tok.pos == "PRON":
-            cands = target.find_lexemes_by_concept(tok.concept_id, pos="PRON")
-            if cands:
-                best = sorted(
-                    cands,
-                    key=lambda l: sum(
-                        1 for k, v in l.inherent_features.items() if features.get(k) == v
-                    )
-                    - sum(
-                        2
-                        for k, v in l.inherent_features.items()
-                        if k in features and features[k] != v
-                    ),
-                    reverse=True,
-                )
-                return best[0]
-
-        cands = target.find_lexemes_by_concept(tok.concept_id, pos=tok.pos)
-        if not cands:
-            cands = target.find_lexemes_by_concept(tok.concept_id)
-        if not cands:
-            return None
-        active_reg = self._active_register
+    @staticmethod
+    def _rank_lexeme_candidates(cands: list[Lexeme], active_reg: LexicalRegister | None) -> Lexeme:
         if len(cands) > 1:
             if active_reg is not None:
                 cands = sorted(
@@ -1116,6 +1124,79 @@ class ConlangGenerator:
                 )
         return cands[0]
 
+    def _unregistered_propn_paradigm(
+        self, tok: TokenIR, target: LanguageState
+    ) -> MorphParadigm | None:
+        mode = target.syntax.unregistered_proper_noun_case
+        if mode == "indeclinable":
+            return None
+        if mode == "all":
+            par = target.get_paradigm("PROPN") or target.get_paradigm("NOUN")
+            if par is not None and any("Case" in a.features for a in par.affixes):
+                return par
+            cands = [
+                p
+                for p in target.paradigms.values()
+                if p.pos in {"PROPN", "NOUN"} and any("Case" in a.features for a in p.affixes)
+            ]
+            if not cands:
+                return par
+            counts: dict[str, int] = {}
+            for lx in target.lexicon.values():
+                if lx.pos in {"PROPN", "NOUN"} and lx.register != "archaic":
+                    counts[lx.inflection_class] = counts.get(lx.inflection_class, 0) + 1
+            return max(
+                cands,
+                key=lambda p: (
+                    1 if p.pos == "PROPN" else 0,
+                    1 if p.productive else 0,
+                    counts.get(p.inflection_class, 0),
+                ),
+            )
+        lit = (tok.proper_noun_literal or tok.concept_id.split("|", 1)[0]).strip().lower()
+        if not lit:
+            return None
+        orth_cands = target.phonology.orthography_to_ipa_candidates(lit)
+        approx_ipa = next((c for c in orth_cands if c), None) or _english_fallback_g2p(lit)
+        return match_assimilated_proper_noun_paradigm(target, approx_ipa)
+
+    def _resolve_lexeme(
+        self, tok: TokenIR, features: dict[str, str], target: LanguageState
+    ) -> Lexeme | None:
+        if tok.forced_lexeme_id and tok.forced_lexeme_id in target.lexicon:
+            return target.lexicon[tok.forced_lexeme_id]
+
+        if tok.pos == "PROPN":
+            lit = (tok.proper_noun_literal or tok.concept_id.split("|", 1)[0]).strip()
+            p_cands = target.find_proper_noun_lexemes(lit)
+            if not p_cands:
+                return None
+            return self._rank_lexeme_candidates(p_cands, self._active_register)
+
+        if tok.pos == "PRON":
+            cands = target.find_lexemes_by_concept(tok.concept_id, pos="PRON")
+            if cands:
+                best = sorted(
+                    cands,
+                    key=lambda l: sum(
+                        1 for k, v in l.inherent_features.items() if features.get(k) == v
+                    )
+                    - sum(
+                        2
+                        for k, v in l.inherent_features.items()
+                        if k in features and features[k] != v
+                    ),
+                    reverse=True,
+                )
+                return best[0]
+
+        cands = target.find_lexemes_by_concept(tok.concept_id, pos=tok.pos)
+        if not cands:
+            cands = target.find_lexemes_by_concept(tok.concept_id)
+        if not cands:
+            return None
+        return self._rank_lexeme_candidates(cands, self._active_register)
+
     def _render_token(
         self,
         tok: TokenIR,
@@ -1128,17 +1209,71 @@ class ConlangGenerator:
         oov_records: list[OOVBorrowingRecord] | None = None,
         oov_cache: dict[str, Lexeme] | None = None,
     ) -> tuple[str, str, RenderedTokenEvent]:
-        if tok.pos == "PROPN" and tok.proper_noun_literal:
-            lit = tok.proper_noun_literal
-            if target.phonology.capitalisation in {"sentence_only", "none"}:
-                lit_out = lit.lower()
-            elif target.phonology.capitalise_after_prefix:
-                lit_out = _capitalise_word(lit, skip_prefix=True)
-            else:
-                lit_out = lit
-            return lit_out, lit.lower(), RenderedTokenEvent(surface=lit_out, ipa=lit.lower(), concept_id=tok.concept_id, pos=tok.pos, root_label=lit)
+        lex: Lexeme | None = None
+        if tok.pos == "PROPN":
+            lex = self._resolve_lexeme(tok, features, target)
+            if lex is None and tok.proper_noun_literal:
+                lit = tok.proper_noun_literal
+                if target.phonology.capitalisation in {"sentence_only", "none"}:
+                    lit_out = lit.lower()
+                elif target.phonology.capitalise_after_prefix:
+                    lit_out = _capitalise_word(lit, skip_prefix=True)
+                else:
+                    lit_out = lit
 
-        if tok.features.get("NumType") == "Ord" and tok.features.get("NumValue"):
+                unreg_par = self._unregistered_propn_paradigm(tok, target)
+                if unreg_par is not None and any("Case" in a.features for a in unreg_par.affixes):
+                    req_case = features.get("Case", "Nom")
+                    req_num = features.get("Number", "Sing")
+                    if not (req_case in {"Nom", "Abs"} and req_num == "Sing"):
+                        dummy = Lexeme(
+                            lexeme_id="_unreg_propn",
+                            ipa=[],
+                            pos="PROPN",
+                            concepts=[tok.concept_id],
+                            inflection_class=unreg_par.inflection_class,
+                        )
+                        prefs, _, sufs, feat_tags = unreg_par.inflect_parts(dummy, features)
+                        stem_out = lit_out
+                        if unreg_par.stem_strip_ipa:
+                            strip_orth = target.phonology.ipa_to_orthography(unreg_par.stem_strip_ipa)
+                            if (
+                                strip_orth
+                                and len(stem_out) > len(strip_orth)
+                                and stem_out.lower().endswith(strip_orth.lower())
+                            ):
+                                stem_out = stem_out[: -len(strip_orth)]
+                        pref_surf = target.phonology.ipa_to_orthography(prefs) if prefs else ""
+                        suf_surf = target.phonology.ipa_to_orthography(sufs) if sufs else ""
+                        surf = f"{pref_surf}{stem_out}{suf_surf}"
+                        if pref_surf and target.phonology.capitalisation in {
+                            "sentence_and_proper",
+                            "all_nouns",
+                            "proper_only",
+                        }:
+                            surf = _capitalise_word(
+                                surf,
+                                prefix_len=len(pref_surf),
+                                skip_prefix=target.phonology.capitalise_after_prefix,
+                            )
+                        ipa_out = f"{''.join(prefs)}{lit.lower()}{''.join(sufs)}"
+                        return surf, ipa_out, RenderedTokenEvent(
+                            surface=surf,
+                            ipa=ipa_out,
+                            concept_id=tok.concept_id,
+                            pos=tok.pos,
+                            root_label=lit,
+                            feature_tags=list(feat_tags),
+                        )
+                return lit_out, lit.lower(), RenderedTokenEvent(
+                    surface=lit_out,
+                    ipa=lit.lower(),
+                    concept_id=tok.concept_id,
+                    pos=tok.pos,
+                    root_label=lit,
+                )
+
+        if lex is None and tok.features.get("NumType") == "Ord" and tok.features.get("NumValue"):
             num_str = tok.features["NumValue"]
             if target.syntax.ordinal_format:
                 surf = target.syntax.ordinal_format.format(n=num_str)
@@ -1185,10 +1320,11 @@ class ConlangGenerator:
             return f"{num_str}{sfx_surf}", f"{num_str}{sfx_ipa}", RenderedTokenEvent(surface=f"{num_str}{sfx_surf}", ipa=f"{num_str}{sfx_ipa}", concept_id=tok.concept_id, pos="NUM", root_label=num_str, feature_tags=["ORD"])
 
         lit_raw = (tok.source_span or tok.concept_id.split("|")[0]).strip()
-        if lit_raw and any(ch.isdigit() for ch in lit_raw):
+        if lex is None and lit_raw and any(ch.isdigit() for ch in lit_raw):
             return lit_raw, lit_raw, RenderedTokenEvent(surface=lit_raw, ipa=lit_raw, concept_id=tok.concept_id, pos=tok.pos, root_label=lit_raw)
 
-        lex = self._resolve_lexeme(tok, features, target)
+        if lex is None:
+            lex = self._resolve_lexeme(tok, features, target)
 
         if lex is None:
             # Handle OOV concept (checking in-memory OOV cache first)
@@ -1488,9 +1624,16 @@ class ConlangGenerator:
 
     @staticmethod
     def _paradigm_has_case(state: LanguageState, pos: UniversalPOS, case_name: str) -> bool:
+        has_propn = False
         for p in state.paradigms.values():
             if p.pos == pos:
+                if pos == "PROPN":
+                    has_propn = True
                 if any(a.features.get("Case") == case_name for a in p.affixes):
+                    return True
+        if pos == "PROPN" and not has_propn:
+            for p in state.paradigms.values():
+                if p.pos == "NOUN" and any(a.features.get("Case") == case_name for a in p.affixes):
                     return True
         return False
 

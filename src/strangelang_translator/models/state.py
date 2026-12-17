@@ -55,7 +55,42 @@ class LanguageState(BaseModel):
                     break
                 if p.inflection_class == "default" and fallback is None:
                     fallback = p
-        return exact or fallback
+        if exact or fallback:
+            return exact or fallback
+        if pos == "PROPN":
+            return self.get_paradigm("NOUN", inflection_class)
+        return None
+
+    def find_proper_noun_lexemes(self, literal: str) -> list[Lexeme]:
+        """Resolve registered PROPN lexemes matching *literal* (single- or multi-word, case-insensitive)."""
+        direct = self.find_lexemes_by_concept(f"{literal}|PROPN", pos="PROPN")
+        if direct:
+            return direct
+        norm = " ".join(literal.replace("_", " ").split()).lower()
+        if not norm:
+            return []
+        matches: list[Lexeme] = []
+        seen_ids: set[str] = set()
+        for cid, ov in self.overrides.items():
+            if ov.kind in {"concept_remap", "coinage"} and ov.target_lexeme_id and cid.endswith("|PROPN"):
+                ov_norm = " ".join(cid.split("|", 1)[0].replace("_", " ").split()).lower()
+                if ov_norm == norm:
+                    target = self.lexicon.get(ov.target_lexeme_id)
+                    if target is not None and target.pos == "PROPN" and target.lexeme_id not in seen_ids:
+                        matches.append(target)
+                        seen_ids.add(target.lexeme_id)
+        for lex in self.lexicon.values():
+            if lex.pos != "PROPN" or lex.lexeme_id in seen_ids:
+                continue
+            for cid in lex.concepts:
+                if cid.endswith("|PROPN"):
+                    c_norm = " ".join(cid.split("|", 1)[0].replace("_", " ").split()).lower()
+                    if c_norm == norm:
+                        matches.append(lex)
+                        seen_ids.add(lex.lexeme_id)
+                        break
+        matches.sort(key=lambda l: l.frequency, reverse=True)
+        return matches
 
     def find_lexemes_by_concept(
         self, concept_id: str, pos: UniversalPOS | None = None

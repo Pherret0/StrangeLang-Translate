@@ -155,8 +155,34 @@ class ConlangAnalyser:
         if not raw_words:
             return AnalysisResult(ir=SentenceIR(raw_text=text, punctuation=punct))
 
-        # 1. Lookup candidate readings per token
+        # 1. Lookup candidate readings per token (with optional greedy multi-word merge)
         unicase = source.phonology.capitalisation == "none"
+
+        def _norm_tok(w_str: str) -> str:
+            s = unicodedata.normalize("NFC", w_str)
+            return s if unicase else s.lower()
+
+        if any(" " in k for k in idx.surface_map):
+            merged_words: list[str] = []
+            max_mw = min(5, max(len(k.split()) for k in idx.surface_map if " " in k))
+            wi = 0
+            while wi < len(raw_words):
+                matched_mw = False
+                for span_len in range(min(max_mw, len(raw_words) - wi), 1, -1):
+                    cand_phrase = " ".join(
+                        re.sub(r'^[,;:"()]+|[,;:"()]+$', "", _norm_tok(raw_words[wi + k]))
+                        for k in range(span_len)
+                    )
+                    if cand_phrase in idx.surface_map:
+                        merged_words.append(" ".join(raw_words[wi : wi + span_len]))
+                        wi += span_len
+                        matched_mw = True
+                        break
+                if not matched_mw:
+                    merged_words.append(raw_words[wi])
+                    wi += 1
+            raw_words = merged_words
+
         per_tok_cands: list[list[CandidateReading]] = []
         for w in raw_words:
             raw_nfc = unicodedata.normalize("NFC", w)
@@ -268,7 +294,7 @@ class ConlangAnalyser:
                 s = c.frequency * 0.8
                 if expected_pos == "VERB" and c.pos == "VERB":
                     s += 3.5
-                elif expected_pos is None and c.pos in {"NOUN", "PRON"}:
+                elif expected_pos is None and c.pos in {"NOUN", "PROPN", "PRON"}:
                     s += 1.8
                 elif expected_pos is None and c.pos == "ADJ":
                     has_adj_noun = any(
