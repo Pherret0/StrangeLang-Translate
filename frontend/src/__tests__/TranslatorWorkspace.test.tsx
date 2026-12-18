@@ -348,6 +348,7 @@ describe("TranslatorWorkspace & Web App", () => {
 
     render(<App />);
     expect(await screen.findByText(/New version/i)).toBeInTheDocument();
+    expect(screen.queryByText("Read-Only .slang Runtime")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open .slang File…" })).toBeInTheDocument();
 
     const parserBtn = await screen.findByRole("button", { name: /Parser: Fast & Balanced/i });
@@ -355,9 +356,16 @@ describe("TranslatorWorkspace & Web App", () => {
     const parserDialog = await screen.findByRole("dialog", { name: "English Grammar Parser" });
     expect(parserDialog).toBeInTheDocument();
 
+    // Install Model button renders left of the download size pill
+    const installBtn = screen.getByRole("button", { name: "Install Model" });
+    const sizePill = screen.getByText("~700 MB");
+    expect(
+      Boolean(installBtn.compareDocumentPosition(sizePill) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true);
+
     const cudaCheckbox = screen.getByRole("checkbox", { name: /Use NVIDIA CUDA acceleration/i });
     await user.click(cudaCheckbox);
-    await user.click(screen.getByRole("button", { name: "Install Model" }));
+    await user.click(installBtn);
     await waitFor(() => expect(installCalls).toHaveLength(1));
     expect(installCalls[0]).toEqual({ model_id: "en_core_web_trf", use_cuda: true });
 
@@ -366,5 +374,7 @@ describe("TranslatorWorkspace & Web App", () => {
     expect(
       await screen.findByRole("dialog", { name: "Offline Pronunciation Dictionary" })
     ).toBeInTheDocument();
+    expect(screen.getByText(/raw-wiktextract-data\.jsonl\.gz/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /kaikki\.org\/dictionary\/rawdata\.html/i })).toBeInTheDocument();
   });
 });

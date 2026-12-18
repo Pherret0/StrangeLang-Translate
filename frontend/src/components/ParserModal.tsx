@@ -219,9 +219,6 @@ export const ParserModal: React.FC<ParserModalProps> = ({
                     <span style={{ fontWeight: 600, fontSize: "0.9rem" }}>{opt.label}</span>
                   </label>
                   <div className="sl-row" style={{ gap: "0.35rem" }}>
-                    {opt.download_size_hint && (
-                      <span className="sl-licence-pill">{opt.download_size_hint}</span>
-                    )}
                     {opt.installed ? (
                       <span className="sl-licence-pill">
                         {opt.id === currentModel ? "Active" : "Installed"}
@@ -243,6 +240,9 @@ export const ParserModal: React.FC<ParserModalProps> = ({
                       </button>
                     ) : (
                       <span className="sl-licence-pill">Not installed</span>
+                    )}
+                    {opt.download_size_hint && (
+                      <span className="sl-licence-pill">{opt.download_size_hint}</span>
                     )}
                   </div>
                 </div>

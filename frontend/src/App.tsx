@@ -282,7 +282,6 @@ export const App: React.FC = () => {
       <header className="sl-header">
         <div className="sl-brand">
           <h1>StrangeLang Translator</h1>
-          <span className="sl-badge-oss">Read-Only .slang Runtime</span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
           {capabilities.local_desktop_mode && (

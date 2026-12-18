@@ -1,6 +1,11 @@
 import React, { useEffect, useState } from "react";
 import type { KaikkiBuildJob, OfflineDictionaryStatus } from "../types/translator";
-import { isTauriRuntime, pickOpenFile, pickSaveFile } from "../utils/nativeDialog";
+import {
+  isTauriRuntime,
+  openExternalUrl,
+  pickOpenFile,
+  pickSaveFile
+} from "../utils/nativeDialog";
 
 export interface OfflineDictionaryModalProps {
   open: boolean;
@@ -198,9 +203,38 @@ export const OfflineDictionaryModal: React.FC<OfflineDictionaryModalProps> = ({
           onSubmit={handleBuild}
           style={{ borderTop: "1px solid var(--border)", paddingTop: "0.85rem" }}
         >
-          <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.25rem" }}>
+          <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 600, marginBottom: "0.35rem" }}>
             Build Index from Kaikki Dump (.jsonl or .jsonl.gz)
           </label>
+          <div
+            className="sl-card"
+            style={{
+              padding: "0.55rem 0.75rem",
+              marginBottom: "0.6rem",
+              fontSize: "0.78rem",
+              color: "var(--muted)",
+              lineHeight: 1.45
+            }}
+          >
+            Download <span className="st-code">raw-wiktextract-data.jsonl.gz</span> (~2.9 GB) from{" "}
+            <button
+              type="button"
+              className="sl-btn"
+              style={{
+                padding: "0.08rem 0.4rem",
+                fontSize: "0.76rem",
+                verticalAlign: "baseline"
+              }}
+              onClick={() => openExternalUrl("https://kaikki.org/dictionary/rawdata.html")}
+            >
+              kaikki.org/dictionary/rawdata.html
+            </button>
+            . Keep the <span className="st-code">.jsonl.gz</span> file compressed (the builder
+            streams it directly in constant memory); the finished{" "}
+            <span className="st-code">kaikki_en.sqlite</span> index is typically 30–80 MB, after
+            which you can delete the dump. Applies only to{" "}
+            <span className="st-code">allow_sharealike</span> packs/projects (CC BY-SA 4.0).
+          </div>
           <div className="sl-row" style={{ gap: "0.45rem", marginBottom: "0.5rem" }}>
             <input
               type="text"

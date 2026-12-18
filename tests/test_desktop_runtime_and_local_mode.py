@@ -270,7 +270,12 @@ def test_local_desktop_mode_pack_persistence_dict_and_update_prefs(
 
     # Parser options & update preference opt-out
     opts = client2.get("/api/local/parser/options").json()
-    assert len(opts["models"]) >= 3
+    assert [m["id"] for m in opts["models"]] == [
+        "en_core_web_trf",
+        "en_core_web_lg",
+        "en_core_web_md",
+        "en_core_web_sm",
+    ]
 
     pref = client2.post("/api/local/update-preferences", json={"check_for_updates": False})
     assert pref.status_code == 200
