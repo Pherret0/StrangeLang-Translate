@@ -4,7 +4,46 @@ Standalone, read-only web translator and runtime for compiled `.slang` language 
 
 It supports:
 - Bidirectional **English ↔ Conlang** and **Conlang ↔ Conlang** translation of prose and `.txt` files.
+- **Native Desktop Application** (Windows `.exe`, macOS `.dmg`, Linux `.AppImage`/`.deb` via Tauri v2) with `.slang` OS file associations, native Open File dialogues, one-click optional heavy parser model downloads (`en_core_web_trf` with ONNX DirectML/CPU or NVIDIA CUDA acceleration, `en_core_web_lg`, `en_core_web_sm`), and a built-in Offline Kaikki Dictionary SQLite manager.
 - Optional **IPA pronunciation** display alongside translated text.
+
+---
+
+## Standalone Desktop Application
+
+Pre-built native installers for Windows, macOS, and Linux are published from tagged releases (`v*`) on GitHub Releases under the **BSD 3-Clause Licence**.
+
+### Key Desktop Capabilities
+- **Local `.slang` File Integration:** Double-click any `.slang` file to open it directly in StrangeLang Translator (additional files forward cleanly to the already-running single window).
+- **Offline-First Bundled Runtime:** Ships with a relocatable Python 3.13 + `uv` runtime, `en_core_web_md` (*Fast & Balanced*), and pre-baked permissive dictionaries (Britfone, CMUdict, WordNet 3.0) copied into your local user data directory on first launch (`%LOCALAPPDATA%\StrangeLang\`).
+- **On-Demand Heavy Parsers:** Open **Parser** in the top bar to install *Best Accuracy* (`en_core_web_trf`), *Large Vocabulary* (`en_core_web_lg`), or *Lightweight* (`en_core_web_sm`) into the shared user overlay (`%LOCALAPPDATA%\StrangeLang\parser_overlay\py313`). On NVIDIA GPU systems, an optional **Use NVIDIA CUDA acceleration** checkbox installs `onnxruntime-gpu` + CUDA 12 runtime wheels; otherwise DirectML (Windows) / ONNX CPU is used.
+- **Offline Kaikki SQLite Manager:** Click **Offline Dictionary** in the top bar to mount an existing `kaikki_en.sqlite` database or build one locally from a `.jsonl` / `.jsonl.gz` dump with live progress.
+
+### Privacy & Network Behaviour
+- **Zero telemetry or analytics:** StrangeLang Translator sends no usage tracking, crash dumps, or user prose anywhere. All translation runs locally on `127.0.0.1` inside the embedded desktop server.
+- **Web-hosted vs Local Desktop isolation:** Public web deployments (`local_desktop_mode=false`) leave `/api/local/*` and `/api/update-check` completely disabled (`404`) and keep parser configuration read-only.
+- **Outbound requests:** Outbound HTTPS requests occur only when:
+  1. You translate uncached words in an `allow_sharealike` pack without a mounted `kaikki_en.sqlite` (`kaikki.org`),
+  2. You click **Install Model** in the Parser modal (`github.com/explosion/spacy-models`, `download.pytorch.org`, `pypi.org`), or
+  3. The opt-out release check queries GitHub Releases (`api.github.com/repos/Pherret0/StrangeLang-Translate/releases/latest`, toggleable permanently via **"Don't check for updates"**).
+
+### Building the Desktop Installer from Source (Windows)
+Prerequisites: Node.js 22+, Python 3.13+, `uv`, Rust (`rustup`), and Visual Studio 2022 C++ Build Tools.
+
+```powershell
+# From translator/
+.\scripts\build_desktop.ps1
+```
+Installers are written to `translator/desktop/src-tauri/target/release/bundle/nsis/`.
+
+### Verifying Release Checksums & GPG Signatures
+Each GitHub Release includes `SHA256SUMS.txt` (and, when signed with the release signing key, `SHA256SUMS.txt.asc`):
+
+```bash
+sha256sum -c SHA256SUMS.txt
+# Optional GPG verification when SHA256SUMS.txt.asc is present:
+gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
+```
 - Instant translation with clickable **Review Ambiguities** drawer (including Proper Noun re-tagging) and optional **Ask Before Translating** mode.
 - Both admin-mounted server packs (`/packs`) and **ephemeral session-local `.slang` uploads** stored strictly in server RAM with configurable idle TTL (and transparent browser IndexedDB re-attachment).
 - Runtime enforcement of each `.slang` pack's own `dataset_licence_policy` (`permissive_only` vs `allow_sharealike`), optional mounted full-English Wiktionary/Kaikki SQLite index (`KAIKKI_OFFLINE_DB`), and 3-tier rate limiting (`session` → `ip` → `global`) with JSON stdout telemetry and automatic local CMUdict fallback.

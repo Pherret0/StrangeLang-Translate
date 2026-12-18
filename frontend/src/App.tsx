@@ -1,10 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { TranslatorApiClient } from "./api/client";
 import { LicenceModal } from "./components/LicenceModal";
+import { OfflineDictionaryModal } from "./components/OfflineDictionaryModal";
 import { PackBar } from "./components/PackBar";
+import { ParserModal } from "./components/ParserModal";
 import { TranslatorWorkspace } from "./components/TranslatorWorkspace";
 import { listLocalPackBlobs } from "./storage/ephemeralPacks";
-import type { PackSummary, TranslatorCapabilities } from "./types/translator";
+import type {
+  OfflineDictionaryStatus,
+  PackSummary,
+  ParserOptionsResponse,
+  TranslatorCapabilities,
+  UpdateCheckResponse
+} from "./types/translator";
+import { isTauriRuntime, openExternalUrl, pickOpenFile } from "./utils/nativeDialog";
 
 const DEFAULT_CAPABILITIES: TranslatorCapabilities = {
   allow_pack_upload: true,
@@ -76,6 +85,13 @@ export const App: React.FC = () => {
   const [isUploading, setIsUploading] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [licenceModalOpen, setLicenceModalOpen] = useState(false);
+  const [parserModalOpen, setParserModalOpen] = useState(false);
+  const [parserInfo, setParserInfo] = useState<ParserOptionsResponse | null>(null);
+  const [dictModalOpen, setDictModalOpen] = useState(false);
+  const [dictStatus, setDictStatus] = useState<OfflineDictionaryStatus | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
+  const [openPathModalOpen, setOpenPathModalOpen] = useState(false);
+  const [manualPackPath, setManualPackPath] = useState("");
 
   const apiClient = useMemo(
     () =>
@@ -127,6 +143,14 @@ export const App: React.FC = () => {
         if (merged.length > 0) {
           setActivePackId(merged[0].pack_id);
         }
+        if (caps.local_desktop_mode) {
+          try {
+            const upd = await apiClient.checkForUpdates();
+            if (!cancelled) setUpdateInfo(upd);
+          } catch {
+            // Update checks are non-fatal
+          }
+        }
       } catch (err) {
         if (!cancelled) {
           setBannerError(err instanceof Error ? err.message : "Could not load translator configuration.");
@@ -161,6 +185,84 @@ export const App: React.FC = () => {
     [apiClient]
   );
 
+  const openLocalPath = useCallback(
+    async (filePath: string) => {
+      if (!filePath.trim()) return;
+      setIsUploading(true);
+      setBannerError(null);
+      try {
+        const loaded = await apiClient.openLocalPack(filePath.trim());
+        setPacks((prev) => {
+          const rest = prev.filter((p) => p.pack_id !== loaded.pack_id);
+          return [...rest, loaded];
+        });
+        setActivePackId(loaded.pack_id);
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : "Failed to open local .slang file.");
+      } finally {
+        setIsUploading(false);
+      }
+    },
+    [apiClient]
+  );
+
+  useEffect(() => {
+    if (!capabilities.local_desktop_mode || !isTauriRuntime()) return;
+    let unlisten: (() => void) | null = null;
+    void (async () => {
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        unlisten = await listen<string>("open-slang-file", (event) => {
+          if (typeof event.payload === "string" && event.payload.trim()) {
+            void openLocalPath(event.payload);
+          }
+        });
+      } catch {
+        // Ignore outside Tauri
+      }
+    })();
+    return () => {
+      unlisten?.();
+    };
+  }, [capabilities.local_desktop_mode, openLocalPath]);
+
+  const handleOpenLocalFile = useCallback(async () => {
+    if (isTauriRuntime()) {
+      const chosen = await pickOpenFile({
+        title: "Open .slang Language Pack",
+        filters: [{ name: "StrangeLang Language Pack", extensions: ["slang"] }]
+      });
+      if (chosen) {
+        await openLocalPath(chosen);
+      }
+      return;
+    }
+    setManualPackPath("");
+    setOpenPathModalOpen(true);
+  }, [openLocalPath]);
+
+  const handleOpenParserModal = useCallback(async () => {
+    if (!capabilities.local_desktop_mode) return;
+    try {
+      const opts = await apiClient.getLocalParserOptions();
+      setParserInfo(opts);
+      setParserModalOpen(true);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Failed to load parser options.");
+    }
+  }, [apiClient, capabilities.local_desktop_mode]);
+
+  const handleOpenDictModal = useCallback(async () => {
+    if (!capabilities.local_desktop_mode) return;
+    try {
+      const st = await apiClient.getLocalOfflineDictionary();
+      setDictStatus(st);
+      setDictModalOpen(true);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Failed to load offline dictionary status.");
+    }
+  }, [apiClient, capabilities.local_desktop_mode]);
+
   const handleDeletePack = useCallback(
     async (packId: string) => {
       await apiClient.deletePack(packId);
@@ -183,14 +285,36 @@ export const App: React.FC = () => {
           <span className="sl-badge-oss">Read-Only .slang Runtime</span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
-          {capabilities.parser_model && (
-            <span
-              className="sl-badge-oss"
-              title={`Active English parser: ${formatParserShortName(capabilities.parser_model)} (${capabilities.parser_model}, ${formatParserBackendTooltip(capabilities.parser_backend)})`}
+          {capabilities.local_desktop_mode && (
+            <button
+              type="button"
+              className="sl-btn"
+              onClick={() => void handleOpenDictModal()}
+              title="Manage local offline Kaikki pronunciation dictionary (kaikki_en.sqlite)"
             >
-              {formatParserBadge(capabilities.parser_model, capabilities.parser_backend)}
-            </span>
+              {capabilities.kaikki_offline_mounted
+                ? "Offline Dictionary (Mounted)"
+                : "Offline Dictionary"}
+            </button>
           )}
+          {capabilities.parser_model &&
+            (capabilities.local_desktop_mode ? (
+              <button
+                type="button"
+                className="sl-btn"
+                onClick={() => void handleOpenParserModal()}
+                title={`Configure English grammar parser (${formatParserShortName(capabilities.parser_model)} — ${formatParserBackendTooltip(capabilities.parser_backend)})`}
+              >
+                {formatParserBadge(capabilities.parser_model, capabilities.parser_backend)}
+              </button>
+            ) : (
+              <span
+                className="sl-badge-oss"
+                title={`Active English parser: ${formatParserShortName(capabilities.parser_model)} (${capabilities.parser_model}, ${formatParserBackendTooltip(capabilities.parser_backend)})`}
+              >
+                {formatParserBadge(capabilities.parser_model, capabilities.parser_backend)}
+              </span>
+            ))}
           <button
             type="button"
             className="sl-btn"
@@ -203,6 +327,52 @@ export const App: React.FC = () => {
       </header>
 
       <main className="sl-main">
+        {capabilities.local_desktop_mode &&
+          updateInfo?.update_available &&
+          updateInfo.latest_version &&
+          updateInfo.latest_version !== updateInfo.dismissed_update_version && (
+            <div className="sl-banner" role="status">
+              <span>
+                New version <strong>v{updateInfo.latest_version}</strong> is available (currently v
+                {updateInfo.current_version}).
+              </span>
+              <div className="sl-row" style={{ gap: "0.4rem" }}>
+                {updateInfo.release_url && (
+                  <button
+                    type="button"
+                    className="sl-btn sl-btn-primary"
+                    onClick={() => openExternalUrl(updateInfo.release_url!)}
+                  >
+                    View Release
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="sl-btn"
+                  onClick={() => {
+                    const ver = updateInfo.latest_version!;
+                    setUpdateInfo((prev) => (prev ? { ...prev, dismissed_update_version: ver } : prev));
+                    void apiClient.updatePreferences({ dismissed_update_version: ver });
+                  }}
+                >
+                  Dismiss
+                </button>
+                <button
+                  type="button"
+                  className="sl-btn"
+                  onClick={() => {
+                    setUpdateInfo((prev) =>
+                      prev ? { ...prev, check_for_updates: false, update_available: false } : prev
+                    );
+                    void apiClient.updatePreferences({ check_for_updates: false });
+                  }}
+                >
+                  Don&apos;t check for updates
+                </button>
+              </div>
+            </div>
+          )}
+
         {bannerError && (
           <div className="sl-banner sl-banner-error" role="alert">
             <span>{bannerError}</span>
@@ -219,6 +389,7 @@ export const App: React.FC = () => {
           isUploading={isUploading}
           onSelectPack={setActivePackId}
           onUploadFile={(f) => void handleUploadFile(f)}
+          onOpenLocalFile={() => void handleOpenLocalFile()}
           onDeletePack={(id) => void handleDeletePack(id)}
           onOpenLicence={() => setLicenceModalOpen(true)}
         />
@@ -235,6 +406,87 @@ export const App: React.FC = () => {
         isOpen={licenceModalOpen}
         onClose={() => setLicenceModalOpen(false)}
       />
+
+      {parserInfo && (
+        <ParserModal
+          open={parserModalOpen}
+          onClose={() => setParserModalOpen(false)}
+          options={parserInfo.models}
+          currentModel={parserInfo.current_model}
+          currentBackend={parserInfo.current_backend}
+          nvidiaGpuDetected={Boolean(parserInfo.nvidia_gpu?.detected)}
+          gpuName={parserInfo.nvidia_gpu?.name}
+          overlayDir={parserInfo.overlay_dir}
+          onSelectModel={async (modelId, backend) => {
+            const res = await apiClient.selectLocalParser(modelId, backend);
+            setCapabilities((prev) => ({
+              ...prev,
+              parser_model: res.current_model,
+              parser_backend: res.current_backend
+            }));
+          }}
+          onStartInstall={(modelId, useCuda) => apiClient.installLocalParser(modelId, useCuda)}
+          onPollInstall={(jobId) => apiClient.getLocalParserInstallStatus(jobId)}
+          onInstalledRefresh={async () => {
+            const fresh = await apiClient.getLocalParserOptions();
+            setParserInfo(fresh);
+          }}
+        />
+      )}
+
+      <OfflineDictionaryModal
+        open={dictModalOpen}
+        onClose={() => setDictModalOpen(false)}
+        status={dictStatus}
+        onMount={(path) => apiClient.mountLocalOfflineDictionary(path)}
+        onUnmount={() => apiClient.unmountLocalOfflineDictionary()}
+        onStartBuild={(inputPath, outputPath) =>
+          apiClient.buildLocalOfflineDictionary(inputPath, outputPath)
+        }
+        onPollBuild={(jobId) => apiClient.getLocalOfflineDictionaryBuildStatus(jobId)}
+        onStatusChanged={(next) => {
+          setDictStatus(next);
+          setCapabilities((prev) => ({
+            ...prev,
+            kaikki_offline_mounted: next.mounted,
+            kaikki_offline_path: next.path,
+            kaikki_entry_count: next.entry_count
+          }));
+        }}
+      />
+
+      {openPathModalOpen && (
+        <div className="sl-modal-backdrop" role="dialog" aria-modal="true" aria-label="Open Local .slang Pack">
+          <div className="sl-modal" style={{ maxWidth: 480 }}>
+            <h3 style={{ marginTop: 0 }}>Open Local .slang File</h3>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setOpenPathModalOpen(false);
+                void openLocalPath(manualPackPath);
+              }}
+            >
+              <input
+                type="text"
+                className="sl-input"
+                style={{ width: "100%", marginBottom: "0.75rem" }}
+                value={manualPackPath}
+                onChange={(e) => setManualPackPath(e.target.value)}
+                placeholder="C:\path\to\language.slang"
+                autoFocus
+              />
+              <div className="sl-row" style={{ justifyContent: "flex-end", gap: "0.5rem" }}>
+                <button type="button" className="sl-btn" onClick={() => setOpenPathModalOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="sl-btn sl-btn-primary">
+                  Open
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

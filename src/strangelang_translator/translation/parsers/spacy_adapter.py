@@ -89,6 +89,7 @@ SPACY_PARSER_CATALOGUE: tuple[dict[str, Any], ...] = (
         "id": "en_core_web_trf",
         "label": "Best Accuracy (en_core_web_trf)",
         "recommended_for_studio": True,
+        "download_size_hint": "~700 MB",
         "summary": "Best overall grammar and context accuracy.",
         "caveat": (
             "For archaic or specialist vocabulary (such as nautical 'jib'), "
@@ -100,6 +101,7 @@ SPACY_PARSER_CATALOGUE: tuple[dict[str, Any], ...] = (
         "id": "en_core_web_md",
         "label": "Fast & Balanced (en_core_web_md)",
         "recommended_for_studio": False,
+        "download_size_hint": "~55 MB",
         "summary": "Faster and lighter; helpful for archaic or specialist vocabulary.",
         "caveat": "Less accurate on complex sentences and dialogue.",
         "is_warning": False,
@@ -108,6 +110,7 @@ SPACY_PARSER_CATALOGUE: tuple[dict[str, Any], ...] = (
         "id": "en_core_web_lg",
         "label": "Large Vocabulary (en_core_web_lg)",
         "recommended_for_studio": False,
+        "download_size_hint": "~425 MB",
         "summary": "Broader coverage of uncommon literary words.",
         "caveat": "Uses noticeably more memory with similar grammar accuracy to Fast & Balanced.",
         "is_warning": False,
@@ -116,19 +119,36 @@ SPACY_PARSER_CATALOGUE: tuple[dict[str, Any], ...] = (
         "id": "en_core_web_sm",
         "label": "Lightweight / Legacy (en_core_web_sm)",
         "recommended_for_studio": False,
+        "download_size_hint": "~15 MB",
         "summary": "Smallest download for very low-memory machines.",
         "caveat": "Warning: May misread rare nouns, ambiguous words, and proper names.",
         "is_warning": True,
     },
 )
 
+
+def _activate_overlay_safe() -> None:
+    try:
+        from strangelang_translator.runtime.desktop_runtime import activate_parser_overlay
+
+        activate_parser_overlay()
+    except ImportError:
+        return
+
 _PIPELINE_CACHE_LOCK = threading.RLock()
 _PIPELINE_CACHE: OrderedDict[tuple[str, str], tuple[Language, str, threading.RLock]] = OrderedDict()
 _MAX_CACHED_PIPELINES = 2
 
 
+def spacy_model_is_installed(model_name: str) -> bool:
+    """Return True if *model_name* is available in the base environment or active overlay."""
+    _activate_overlay_safe()
+    return bool(spacy.util.is_package(model_name))
+
+
 def list_spacy_parser_options() -> list[dict[str, Any]]:
     """Return catalogue metadata and installation status for all supported English spaCy models."""
+    _activate_overlay_safe()
     out: list[dict[str, Any]] = []
     for entry in SPACY_PARSER_CATALOGUE:
         out.append({**entry, "installed": bool(spacy.util.is_package(entry["id"]))})
@@ -141,6 +161,7 @@ def resolve_default_spacy_model(
     fallback_order: tuple[str, ...] = _DEFAULT_TRANSLATOR_MODEL_ORDER,
 ) -> str:
     """Resolve explicit, env-configured, or first-installed spaCy English model name."""
+    _activate_overlay_safe()
     explicit = (preferred or "").strip()
     if explicit:
         return explicit
@@ -179,6 +200,7 @@ def _load_spacy_cached(
     trf_backend: str = "auto",
     onnx_cache_dir: Path | None = None,
 ) -> tuple[Language, str, threading.RLock]:
+    _activate_overlay_safe()
     norm_backend = (trf_backend or "auto").strip().lower()
     key = (model_name, norm_backend)
     with _PIPELINE_CACHE_LOCK:

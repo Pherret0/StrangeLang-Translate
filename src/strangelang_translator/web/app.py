@@ -9,16 +9,34 @@ import secrets
 import zipfile
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from strangelang_translator import __version__
 from strangelang_translator.models.lexicon import LexicalRegister
 from strangelang_translator.pack.loader import SecurityError
-from strangelang_translator.translation.parsers import peek_spacy_backend
+from strangelang_translator.runtime.desktop_runtime import (
+    KaikkiIndexManager,
+    ParserInstallManager,
+    activate_parser_overlay,
+    check_github_release_update,
+    detect_nvidia_gpu,
+    get_app_data_dir,
+    get_parser_overlay_dir,
+    load_desktop_settings,
+    save_desktop_settings,
+    seed_bundled_dict_cache,
+    validate_kaikki_sqlite_db,
+)
+from strangelang_translator.translation.parsers import (
+    list_spacy_parser_options,
+    peek_spacy_backend,
+    spacy_model_is_installed,
+)
 from strangelang_translator.web.config import TranslatorWebConfig
 from strangelang_translator.web.pack_store import (
     LoadedPackEntry,
@@ -30,15 +48,22 @@ from strangelang_translator.web.pack_store import (
 from strangelang_translator.web.rate_limit import KaikkiRateLimiter
 from strangelang_translator.web.schemas import (
     HealthResponse,
+    InstallParserRequest,
     LanguageSummary,
+    OfflineDictBuildRequest,
+    OfflineDictMountRequest,
+    OpenLocalPackRequest,
     PacksListResponse,
     PackSummary,
+    SelectParserRequest,
     TranslateRequest,
     TranslateResponse,
     TranslatorCapabilitiesResponse,
+    UpdatePreferenceRequest,
 )
 
 _SESSION_COOKIE = "sl_session"
+_DESKTOP_TOKEN_COOKIE = "sl_desktop_token"
 _VALID_REGISTERS: set[str] = {"neutral", "formal", "informal", "conservative", "archaic"}
 
 
@@ -56,6 +81,7 @@ def _pack_to_summary(entry: LoadedPackEntry) -> PackSummary:
         pack_id=entry.pack_id,
         source=entry.source,  # type: ignore[arg-type]
         filename=entry.filename,
+        source_path=entry.source_path,
         family_name=entry.bundle.manifest.family_name,
         root_node_id=entry.bundle.manifest.root_node_id,
         languages=langs,
@@ -101,6 +127,35 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the standalone StrangeLang Web Translator FastAPI app."""
     cfg = config or TranslatorWebConfig.from_env()
+    if cfg.local_desktop_mode:
+        activate_parser_overlay()
+        seeded_cache = seed_bundled_dict_cache()
+        if cfg.cache_dir is None and seeded_cache is not None:
+            cfg.cache_dir = seeded_cache
+        desktop_settings = load_desktop_settings()
+        if (
+            desktop_settings.preferred_parser_model
+            and spacy_model_is_installed(desktop_settings.preferred_parser_model)
+        ):
+            cfg.spacy_model = desktop_settings.preferred_parser_model
+        if desktop_settings.trf_backend:
+            cfg.trf_backend = desktop_settings.trf_backend
+        if cfg.kaikki_offline_db is None and desktop_settings.kaikki_offline_db:
+            cand_db = Path(desktop_settings.kaikki_offline_db)
+            if cand_db.is_file():
+                cfg.kaikki_offline_db = cand_db
+        combined_paths: list[Path] = []
+        seen_paths: set[str] = set()
+        for raw_p in [*desktop_settings.local_pack_paths, *cfg.initial_pack_paths]:
+            p = Path(raw_p)
+            key = str(p.expanduser().resolve()) if p.exists() else str(p)
+            if key not in seen_paths:
+                seen_paths.add(key)
+                combined_paths.append(p)
+        cfg.initial_pack_paths = combined_paths
+    else:
+        desktop_settings = None
+
     store = pack_store or PackStore(cfg)
     limiter = rate_limiter or KaikkiRateLimiter(
         session_limit=cfg.kaikki_session_rate_limit,
@@ -108,6 +163,9 @@ def create_app(
         global_rps=cfg.kaikki_global_rps,
     )
     trans_semaphore = asyncio.Semaphore(cfg.max_concurrent_translations)
+    parser_installer = ParserInstallManager()
+    kaikki_builder = KaikkiIndexManager()
+    nvidia_gpu = detect_nvidia_gpu() if cfg.local_desktop_mode else {"detected": False}
 
     app = FastAPI(
         title="StrangeLang Web Translator",
@@ -118,9 +176,45 @@ def create_app(
     app.state.config = cfg
     app.state.pack_store = store
     app.state.rate_limiter = limiter
+    app.state.parser_install_manager = parser_installer
+    app.state.kaikki_index_manager = kaikki_builder
 
     @app.middleware("http")
     async def _session_and_security_middleware(request: Request, call_next: Any) -> Response:
+        req_path = request.url.path
+        if cfg.session_token:
+            if req_path == "/" and "token" in request.query_params:
+                tok = request.query_params.get("token", "")
+                if not hmac.compare_digest(tok, cfg.session_token):
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": {"code": "unauthorized", "message": "Invalid launch token."}},
+                    )
+                remaining = {k: v for k, v in request.query_params.items() if k != "token"}
+                target = "/" + (f"?{urlencode(remaining)}" if remaining else "")
+                resp = RedirectResponse(url=target, status_code=302)
+                resp.headers["Cache-Control"] = "no-store"
+                resp.set_cookie(
+                    key=_DESKTOP_TOKEN_COOKIE,
+                    value=cfg.session_token,
+                    httponly=True,
+                    samesite="strict",
+                    path="/",
+                )
+                return resp
+            if req_path.startswith("/api/") and req_path != "/api/health":
+                cookie_tok = request.cookies.get(_DESKTOP_TOKEN_COOKIE, "")
+                hdr_tok = request.headers.get("x-translator-token", "")
+                authed = (
+                    (cookie_tok and hmac.compare_digest(cookie_tok, cfg.session_token))
+                    or (hdr_tok and hmac.compare_digest(hdr_tok, cfg.session_token))
+                )
+                if not authed:
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": {"code": "unauthorized", "message": "Desktop authentication required."}},
+                    )
+
         sid, is_new = _resolve_session(request)
         request.state.session_id = sid
         response = await call_next(request)
@@ -142,19 +236,58 @@ def create_app(
             server_packs_loaded=store.server_pack_count(),
         )
 
+    def _require_local_desktop() -> None:
+        if not cfg.local_desktop_mode:
+            raise HTTPException(status_code=404, detail="Not found")
+
+    def _kaikki_status_dict() -> dict[str, Any]:
+        db_path = cfg.kaikki_offline_db
+        if db_path is None or not db_path.is_file():
+            return {
+                "mounted": False,
+                "path": None,
+                "entry_count": None,
+                "size_bytes": None,
+            }
+        try:
+            info = validate_kaikki_sqlite_db(db_path)
+            return {
+                "mounted": True,
+                "path": info["path"],
+                "entry_count": info["entry_count"],
+                "size_bytes": info["size_bytes"],
+            }
+        except (OSError, ValueError):
+            return {
+                "mounted": True,
+                "path": str(db_path),
+                "entry_count": None,
+                "size_bytes": db_path.stat().st_size if db_path.exists() else None,
+            }
+
     @app.get("/api/config", response_model=TranslatorCapabilitiesResponse)
     async def api_config() -> TranslatorCapabilitiesResponse:
-        mounted = bool(cfg.kaikki_offline_db is not None and cfg.kaikki_offline_db.exists())
+        k_info = _kaikki_status_dict() if cfg.local_desktop_mode else {
+            "mounted": bool(cfg.kaikki_offline_db is not None and cfg.kaikki_offline_db.exists()),
+            "path": None,
+            "entry_count": None,
+        }
+        cur_settings = load_desktop_settings() if cfg.local_desktop_mode else None
         return TranslatorCapabilitiesResponse(
             allow_pack_upload=cfg.allow_pack_upload,
             max_text_chars=cfg.max_text_chars,
             max_file_upload_mb=cfg.max_file_upload_mb,
             max_pack_upload_mb=cfg.max_pack_upload_mb,
             pack_idle_ttl_seconds=cfg.pack_idle_ttl_seconds,
-            kaikki_offline_mounted=mounted,
+            kaikki_offline_mounted=bool(k_info["mounted"]),
             live_kaikki_enabled=cfg.enable_live_kaikki,
             parser_model=cfg.spacy_model,
             parser_backend=peek_spacy_backend(cfg.spacy_model, cfg.trf_backend),
+            local_desktop_mode=cfg.local_desktop_mode,
+            nvidia_gpu_detected=bool(nvidia_gpu.get("detected", False)) if cfg.local_desktop_mode else False,
+            kaikki_offline_path=k_info["path"],
+            kaikki_entry_count=k_info["entry_count"],
+            check_for_updates=cur_settings.check_for_updates if cur_settings is not None else False,
         )
 
     @app.get("/api/metrics")
@@ -250,12 +383,242 @@ def create_app(
     @app.delete("/api/packs/{pack_id}")
     async def api_delete_pack(pack_id: str, sid: str = Depends(_get_sid)) -> JSONResponse:
         removed = store.delete_ephemeral_pack(sid, pack_id)
+        if not removed and cfg.local_desktop_mode:
+            removed_path = store.remove_local_pack(pack_id)
+            if removed_path is not None:
+                settings = load_desktop_settings()
+                settings.local_pack_paths = [
+                    p for p in settings.local_pack_paths if p != removed_path
+                ]
+                save_desktop_settings(settings)
+                removed = True
         if not removed:
             raise HTTPException(
                 status_code=404,
                 detail={"code": "pack_not_found", "message": f"Ephemeral pack '{pack_id}' not found."},
             )
         return JSONResponse({"deleted": pack_id})
+
+    @app.post("/api/local/packs/open", response_model=PackSummary)
+    async def api_local_open_pack(req: OpenLocalPackRequest) -> PackSummary:
+        _require_local_desktop()
+        target = Path(req.path).expanduser()
+        if target.suffix.lower() != ".slang":
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "invalid_extension", "message": "Only .slang pack files may be opened."},
+            )
+        if not target.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "file_not_found", "message": f"Pack file not found: {target}"},
+            )
+        try:
+            entry = store.add_local_pack(target)
+        except SecurityError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "security_violation", "message": str(exc)},
+            ) from exc
+        except (zipfile.BadZipFile, ValidationError, ValueError, KeyError, json.JSONDecodeError) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "invalid_pack", "message": f"Invalid .slang bundle: {exc}"},
+            ) from exc
+        settings = load_desktop_settings()
+        if entry.source_path and entry.source_path not in settings.local_pack_paths:
+            settings.local_pack_paths.append(entry.source_path)
+            save_desktop_settings(settings)
+        return _pack_to_summary(entry)
+
+    @app.delete("/api/local/packs/{pack_id}")
+    async def api_local_delete_pack(pack_id: str) -> JSONResponse:
+        _require_local_desktop()
+        removed_path = store.remove_local_pack(pack_id)
+        if removed_path is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "pack_not_found", "message": f"Local pack '{pack_id}' not found."},
+            )
+        settings = load_desktop_settings()
+        settings.local_pack_paths = [p for p in settings.local_pack_paths if p != removed_path]
+        save_desktop_settings(settings)
+        return JSONResponse({"deleted": pack_id})
+
+    @app.get("/api/local/parser/options")
+    async def api_local_parser_options() -> JSONResponse:
+        _require_local_desktop()
+        return JSONResponse(
+            {
+                "models": list_spacy_parser_options(),
+                "current_model": cfg.spacy_model,
+                "current_backend": peek_spacy_backend(cfg.spacy_model, cfg.trf_backend),
+                "nvidia_gpu": nvidia_gpu,
+                "overlay_dir": str(get_parser_overlay_dir()),
+            }
+        )
+
+    @app.post("/api/local/parser/select")
+    async def api_local_parser_select(req: SelectParserRequest) -> JSONResponse:
+        _require_local_desktop()
+        model_id = req.model_id.strip()
+        if model_id not in {m["id"] for m in list_spacy_parser_options()}:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "invalid_parser_model", "message": f"Unsupported parser model '{model_id}'."},
+            )
+        if not spacy_model_is_installed(model_id):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "parser_not_installed",
+                    "message": f"Parser model '{model_id}' is not installed yet.",
+                },
+            )
+        cfg.spacy_model = model_id
+        cfg.trf_backend = req.backend.strip() or "auto"
+        store.rebuild_services()
+        settings = load_desktop_settings()
+        settings.preferred_parser_model = cfg.spacy_model
+        settings.trf_backend = cfg.trf_backend
+        save_desktop_settings(settings)
+        return JSONResponse(
+            {
+                "current_model": cfg.spacy_model,
+                "current_backend": peek_spacy_backend(cfg.spacy_model, cfg.trf_backend),
+            }
+        )
+
+    @app.post("/api/local/parser/install")
+    async def api_local_parser_install(req: InstallParserRequest) -> JSONResponse:
+        _require_local_desktop()
+        try:
+            job = app.state.parser_install_manager.start_install(
+                req.model_id.strip(),
+                use_cuda=req.use_cuda,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"code": "invalid_parser_model", "message": str(exc)}) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail={"code": "install_in_progress", "message": str(exc)}) from exc
+        return JSONResponse(job.model_dump())
+
+    @app.get("/api/local/parser/install/{job_id}")
+    async def api_local_parser_install_status(job_id: str) -> JSONResponse:
+        _require_local_desktop()
+        job = app.state.parser_install_manager.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail={"code": "job_not_found", "message": "Install job not found."})
+        return JSONResponse(job.model_dump())
+
+    @app.get("/api/local/offline-dictionary")
+    async def api_local_offline_dictionary() -> JSONResponse:
+        _require_local_desktop()
+        return JSONResponse(_kaikki_status_dict())
+
+    @app.post("/api/local/offline-dictionary/mount")
+    async def api_local_offline_dictionary_mount(req: OfflineDictMountRequest) -> JSONResponse:
+        _require_local_desktop()
+        try:
+            info = validate_kaikki_sqlite_db(Path(req.path))
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail={"code": "file_not_found", "message": str(exc)}) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"code": "invalid_dictionary", "message": str(exc)}) from exc
+        cfg.kaikki_offline_db = Path(info["path"])
+        store.rebuild_services()
+        settings = load_desktop_settings()
+        settings.kaikki_offline_db = info["path"]
+        save_desktop_settings(settings)
+        return JSONResponse({"mounted": True, **info})
+
+    @app.post("/api/local/offline-dictionary/unmount")
+    async def api_local_offline_dictionary_unmount() -> JSONResponse:
+        _require_local_desktop()
+        cfg.kaikki_offline_db = None
+        store.rebuild_services()
+        settings = load_desktop_settings()
+        settings.kaikki_offline_db = None
+        save_desktop_settings(settings)
+        return JSONResponse(_kaikki_status_dict())
+
+    @app.post("/api/local/offline-dictionary/build")
+    async def api_local_offline_dictionary_build(req: OfflineDictBuildRequest) -> JSONResponse:
+        _require_local_desktop()
+        out_path = (
+            Path(req.output_path).expanduser()
+            if req.output_path and req.output_path.strip()
+            else (get_app_data_dir() / "kaikki_en.sqlite")
+        )
+
+        def _on_done(done_job: Any) -> None:
+            built = Path(done_job.output_path)
+            if built.is_file():
+                cfg.kaikki_offline_db = built
+                store.rebuild_services()
+                s = load_desktop_settings()
+                s.kaikki_offline_db = str(built)
+                save_desktop_settings(s)
+
+        try:
+            job = app.state.kaikki_index_manager.start_build(
+                Path(req.input_path),
+                out_path,
+                on_complete=_on_done,
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail={"code": "file_not_found", "message": str(exc)}) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail={"code": "build_in_progress", "message": str(exc)}) from exc
+        return JSONResponse(job.model_dump())
+
+    @app.get("/api/local/offline-dictionary/build/{job_id}")
+    async def api_local_offline_dictionary_build_status(job_id: str) -> JSONResponse:
+        _require_local_desktop()
+        job = app.state.kaikki_index_manager.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail={"code": "job_not_found", "message": "Build job not found."})
+        return JSONResponse(job.model_dump())
+
+    @app.get("/api/update-check")
+    async def api_update_check() -> JSONResponse:
+        _require_local_desktop()
+        settings = load_desktop_settings()
+        if not settings.check_for_updates:
+            return JSONResponse(
+                {
+                    "checked": False,
+                    "update_available": False,
+                    "current_version": __version__,
+                    "check_for_updates": False,
+                    "dismissed_update_version": settings.dismissed_update_version,
+                }
+            )
+        res = await asyncio.to_thread(
+            check_github_release_update,
+            __version__,
+            cfg.update_repo,
+        )
+        data = res.model_dump()
+        data["check_for_updates"] = settings.check_for_updates
+        data["dismissed_update_version"] = settings.dismissed_update_version
+        return JSONResponse(data)
+
+    @app.post("/api/local/update-preferences")
+    async def api_local_update_preferences(req: UpdatePreferenceRequest) -> JSONResponse:
+        _require_local_desktop()
+        settings = load_desktop_settings()
+        if req.check_for_updates is not None:
+            settings.check_for_updates = req.check_for_updates
+        if req.dismissed_update_version is not None:
+            settings.dismissed_update_version = req.dismissed_update_version or None
+        save_desktop_settings(settings)
+        return JSONResponse(
+            {
+                "check_for_updates": settings.check_for_updates,
+                "dismissed_update_version": settings.dismissed_update_version,
+            }
+        )
 
     async def _run_translation(
         *,

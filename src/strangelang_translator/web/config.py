@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
@@ -65,6 +65,10 @@ class TranslatorWebConfig(BaseModel):
     static_dir: Path | None = None
     spacy_model: str = "en_core_web_md"
     trf_backend: str = "auto"
+    local_desktop_mode: bool = False
+    session_token: str | None = None
+    initial_pack_paths: list[Path] = Field(default_factory=list)
+    update_repo: str | None = "Pherret0/StrangeLang-Translate"
 
     @classmethod
     def from_env(cls) -> TranslatorWebConfig:

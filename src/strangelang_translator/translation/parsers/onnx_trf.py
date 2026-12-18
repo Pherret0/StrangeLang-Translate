@@ -21,8 +21,8 @@ _BACKEND_TO_PROVIDER: dict[str, str] = {
 }
 
 _PROVIDER_PRIORITY: tuple[tuple[str, str], ...] = (
-    ("DmlExecutionProvider", "onnx_dml"),
     ("CUDAExecutionProvider", "onnx_cuda"),
+    ("DmlExecutionProvider", "onnx_dml"),
     ("CPUExecutionProvider", "onnx_cpu"),
 )
 

@@ -8,6 +8,7 @@ interface PackBarProps {
   isUploading: boolean;
   onSelectPack: (packId: string) => void;
   onUploadFile: (file: File) => void;
+  onOpenLocalFile?: () => void;
   onDeletePack: (packId: string) => void;
   onOpenLicence: () => void;
 }
@@ -19,6 +20,7 @@ export const PackBar: React.FC<PackBarProps> = ({
   isUploading,
   onSelectPack,
   onUploadFile,
+  onOpenLocalFile,
   onDeletePack,
   onOpenLicence
 }) => {
@@ -64,14 +66,26 @@ export const PackBar: React.FC<PackBarProps> = ({
                 e.target.value = "";
               }}
             />
-            <button
-              type="button"
-              className="sl-btn sl-btn-primary"
-              disabled={isUploading}
-              onClick={() => inputRef.current?.click()}
-            >
-              {isUploading ? "Loading pack..." : "Load .slang Pack"}
-            </button>
+            <div className="sl-row" style={{ justifyContent: "center", gap: "0.5rem" }}>
+              {capabilities.local_desktop_mode && onOpenLocalFile && (
+                <button
+                  type="button"
+                  className="sl-btn sl-btn-primary"
+                  disabled={isUploading}
+                  onClick={onOpenLocalFile}
+                >
+                  Open .slang File…
+                </button>
+              )}
+              <button
+                type="button"
+                className={`sl-btn ${capabilities.local_desktop_mode ? "" : "sl-btn-primary"}`}
+                disabled={isUploading}
+                onClick={() => inputRef.current?.click()}
+              >
+                {isUploading ? "Loading pack..." : "Load .slang Pack"}
+              </button>
+            </div>
           </>
         ) : (
           <p style={{ color: "var(--text-muted)" }}>
@@ -98,19 +112,40 @@ export const PackBar: React.FC<PackBarProps> = ({
         >
           {packs.map((p) => (
             <option key={p.pack_id} value={p.pack_id}>
-              {p.family_name} ({p.source === "server" ? "Server" : "Browser Session — " + p.filename})
+              {p.family_name} (
+              {p.source === "server"
+                ? "Server"
+                : p.source === "local"
+                  ? `Local — ${p.filename}`
+                  : `Browser Session — ${p.filename}`}
+              )
             </option>
           ))}
         </select>
 
-        {activePack?.source === "ephemeral" && (
+        {(activePack?.source === "ephemeral" || activePack?.source === "local") && (
           <button
             type="button"
             className="sl-btn"
-            title="Remove uploaded pack from browser and server RAM"
+            title={
+              activePack.source === "local"
+                ? "Close this local .slang pack"
+                : "Remove uploaded pack from browser and server RAM"
+            }
             onClick={() => onDeletePack(activePack.pack_id)}
           >
-            Remove Upload
+            {activePack.source === "local" ? "Close Pack" : "Remove Upload"}
+          </button>
+        )}
+
+        {capabilities.local_desktop_mode && onOpenLocalFile && (
+          <button
+            type="button"
+            className="sl-btn sl-btn-primary"
+            disabled={isUploading}
+            onClick={onOpenLocalFile}
+          >
+            Open .slang File…
           </button>
         )}
 

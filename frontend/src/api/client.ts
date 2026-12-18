@@ -4,10 +4,15 @@ import {
   saveLocalPackBlob
 } from "../storage/ephemeralPacks";
 import type {
+  KaikkiBuildJob,
+  OfflineDictionaryStatus,
   PackSummary,
+  ParserInstallJob,
+  ParserOptionsResponse,
   TranslateRequest,
   TranslateResponse,
-  TranslatorCapabilities
+  TranslatorCapabilities,
+  UpdateCheckResponse
 } from "../types/translator";
 
 export class ApiError extends Error {
@@ -186,5 +191,132 @@ export class TranslatorApiClient {
     }
     if (!res.ok) throw await parseError(res);
     return (await res.json()) as TranslateResponse;
+  }
+
+  async openLocalPack(path: string): Promise<PackSummary> {
+    const res = await fetch(`${this.baseUrl}/api/local/packs/open`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+      credentials: "same-origin"
+    });
+    if (!res.ok) throw await parseError(res);
+    return (await res.json()) as PackSummary;
+  }
+
+  async getLocalParserOptions(): Promise<ParserOptionsResponse> {
+    const res = await fetch(`${this.baseUrl}/api/local/parser/options`, {
+      credentials: "same-origin"
+    });
+    if (!res.ok) throw await parseError(res);
+    return (await res.json()) as ParserOptionsResponse;
+  }
+
+  async selectLocalParser(
+    modelId: string,
+    backend = "auto"
+  ): Promise<{ current_model: string; current_backend: string }> {
+    const res = await fetch(`${this.baseUrl}/api/local/parser/select`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model_id: modelId, backend }),
+      credentials: "same-origin"
+    });
+    if (!res.ok) throw await parseError(res);
+    return (await res.json()) as { current_model: string; current_backend: string };
+  }
+
+  async installLocalParser(modelId: string, useCuda = false): Promise<ParserInstallJob> {
+    const res = await fetch(`${this.baseUrl}/api/local/parser/install`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model_id: modelId, use_cuda: useCuda }),
+      credentials: "same-origin"
+    });
+    if (!res.ok) throw await parseError(res);
+    return (await res.json()) as ParserInstallJob;
+  }
+
+  async getLocalParserInstallStatus(jobId: string): Promise<ParserInstallJob> {
+    const res = await fetch(
+      `${this.baseUrl}/api/local/parser/install/${encodeURIComponent(jobId)}`,
+      { credentials: "same-origin" }
+    );
+    if (!res.ok) throw await parseError(res);
+    return (await res.json()) as ParserInstallJob;
+  }
+
+  async getLocalOfflineDictionary(): Promise<OfflineDictionaryStatus> {
+    const res = await fetch(`${this.baseUrl}/api/local/offline-dictionary`, {
+      credentials: "same-origin"
+    });
+    if (!res.ok) throw await parseError(res);
+    return (await res.json()) as OfflineDictionaryStatus;
+  }
+
+  async mountLocalOfflineDictionary(path: string): Promise<OfflineDictionaryStatus> {
+    const res = await fetch(`${this.baseUrl}/api/local/offline-dictionary/mount`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+      credentials: "same-origin"
+    });
+    if (!res.ok) throw await parseError(res);
+    return (await res.json()) as OfflineDictionaryStatus;
+  }
+
+  async unmountLocalOfflineDictionary(): Promise<OfflineDictionaryStatus> {
+    const res = await fetch(`${this.baseUrl}/api/local/offline-dictionary/unmount`, {
+      method: "POST",
+      credentials: "same-origin"
+    });
+    if (!res.ok) throw await parseError(res);
+    return (await res.json()) as OfflineDictionaryStatus;
+  }
+
+  async buildLocalOfflineDictionary(
+    inputPath: string,
+    outputPath?: string
+  ): Promise<KaikkiBuildJob> {
+    const res = await fetch(`${this.baseUrl}/api/local/offline-dictionary/build`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ input_path: inputPath, output_path: outputPath || null }),
+      credentials: "same-origin"
+    });
+    if (!res.ok) throw await parseError(res);
+    return (await res.json()) as KaikkiBuildJob;
+  }
+
+  async getLocalOfflineDictionaryBuildStatus(jobId: string): Promise<KaikkiBuildJob> {
+    const res = await fetch(
+      `${this.baseUrl}/api/local/offline-dictionary/build/${encodeURIComponent(jobId)}`,
+      { credentials: "same-origin" }
+    );
+    if (!res.ok) throw await parseError(res);
+    return (await res.json()) as KaikkiBuildJob;
+  }
+
+  async checkForUpdates(): Promise<UpdateCheckResponse> {
+    const res = await fetch(`${this.baseUrl}/api/update-check`, { credentials: "same-origin" });
+    if (!res.ok) throw await parseError(res);
+    return (await res.json()) as UpdateCheckResponse;
+  }
+
+  async updatePreferences(prefs: {
+    check_for_updates?: boolean;
+    dismissed_update_version?: string | null;
+  }): Promise<{ check_for_updates: boolean; dismissed_update_version?: string | null }> {
+    const res = await fetch(`${this.baseUrl}/api/local/update-preferences`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(prefs),
+      credentials: "same-origin"
+    });
+    if (!res.ok) throw await parseError(res);
+    return (await res.json()) as {
+      check_for_updates: boolean;
+      dismissed_update_version?: string | null;
+    };
   }
 }

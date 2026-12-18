@@ -1,0 +1,143 @@
+name: Release Desktop Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundles: nsis
+            platform_label: windows-x64
+          - os: macos-latest
+            bundles: dmg
+            platform_label: macos
+          - os: ubuntu-latest
+            bundles: deb,appimage
+            platform_label: linux-x64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Setup Python 3.13
+        run: uv python install 3.13
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Install Linux Tauri system libraries
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev
+
+      - name: Build Translator frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Build relocatable Python 3.13 runtime
+        run: uv run --python 3.13 python scripts/build_python_runtime.py
+
+      - name: Generate platform icons and build Tauri desktop bundle
+        working-directory: desktop
+        env:
+          # Optional Windows/macOS signing hooks (left unset for unsigned community builds;
+          # SignPath OSS code signing can be integrated against these released artefacts)
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          npm ci
+          npx tauri icon src-tauri/icons/app-icon.png
+          npx tauri build --bundles ${{ matrix.bundles }}
+
+      - name: Collect installers into staging directory
+        shell: bash
+        run: |
+          mkdir -p dist-artefacts
+          find desktop/src-tauri/target/release/bundle \
+            -type f \( -name "*.exe" -o -name "*.dmg" -o -name "*.deb" -o -name "*.AppImage" \) \
+            -exec cp -v {} dist-artefacts/ \;
+
+      - name: Upload platform installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: translator-desktop-${{ matrix.platform_label }}
+          path: dist-artefacts/*
+
+  publish-release:
+    needs: build-desktop
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all platform installers
+        uses: actions/download-artifact@v4
+        with:
+          path: all-artefacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: all-artefacts
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Optionally sign SHA256SUMS.txt with GPG
+        working-directory: all-artefacts
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          if [ -n "$GPG_PRIVATE_KEY" ]; then
+            printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+            if [ -n "$GPG_PASSPHRASE" ]; then
+              printf '%s' "$GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --armor --detach-sign SHA256SUMS.txt
+            else
+              gpg --batch --yes --armor --detach-sign SHA256SUMS.txt
+            fi
+          else
+            echo "GPG_PRIVATE_KEY not configured; skipping detached signature."
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: ${{ github.event_name == 'workflow_dispatch' }}
+          generate_release_notes: true
+          files: all-artefacts/*

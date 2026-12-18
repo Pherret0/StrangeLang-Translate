@@ -11,6 +11,71 @@ export interface TranslatorCapabilities {
   live_kaikki_enabled: boolean;
   parser_model?: string;
   parser_backend?: string;
+  local_desktop_mode?: boolean;
+  nvidia_gpu_detected?: boolean;
+  kaikki_offline_path?: string | null;
+  kaikki_entry_count?: number | null;
+  check_for_updates?: boolean;
+}
+
+export interface ParserOption {
+  id: string;
+  label: string;
+  installed: boolean;
+  recommended_for_studio?: boolean;
+  download_size_hint?: string | null;
+  summary: string;
+  caveat: string;
+  is_warning: boolean;
+}
+
+export interface ParserInstallJob {
+  job_id: string;
+  model_id: string;
+  use_cuda: boolean;
+  status: "queued" | "running" | "completed" | "failed";
+  progress: number;
+  stage: string;
+  message: string;
+  error?: string | null;
+}
+
+export interface ParserOptionsResponse {
+  models: ParserOption[];
+  current_model: string;
+  current_backend: string;
+  nvidia_gpu: { detected: boolean; name?: string | null; driver_version?: string | null };
+  overlay_dir: string;
+}
+
+export interface OfflineDictionaryStatus {
+  mounted: boolean;
+  path: string | null;
+  entry_count: number | null;
+  size_bytes: number | null;
+}
+
+export interface KaikkiBuildJob {
+  job_id: string;
+  input_path: string;
+  output_path: string;
+  status: "queued" | "running" | "completed" | "failed";
+  rows_scanned: number;
+  entries_written: number;
+  message: string;
+  error?: string | null;
+}
+
+export interface UpdateCheckResponse {
+  checked: boolean;
+  update_available: boolean;
+  current_version: string;
+  latest_version?: string | null;
+  release_url?: string | null;
+  notes_summary?: string | null;
+  check_for_updates?: boolean;
+  dismissed_update_version?: string | null;
+  feed_configured?: boolean;
 }
 
 export interface LanguageSummary {
@@ -28,8 +93,9 @@ export interface DatasetUsed {
 
 export interface PackSummary {
   pack_id: string;
-  source: "server" | "ephemeral";
+  source: "server" | "ephemeral" | "local";
   filename: string;
+  source_path?: string | null;
   family_name: string;
   root_node_id: string;
   languages: LanguageSummary[];

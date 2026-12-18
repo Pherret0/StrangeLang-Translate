@@ -455,3 +455,36 @@ body {
   border-color: var(--accent);
   background: var(--accent-soft);
 }
+
+.sl-progress-track {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.sl-progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+@keyframes sl-bar-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.sl-progress-bar-indeterminate {
+  width: 42%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), #38bdf8, var(--accent));
+  animation: sl-bar-slide 1.25s ease-in-out infinite;
+}

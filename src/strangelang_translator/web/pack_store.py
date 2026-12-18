@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import secrets
@@ -41,10 +42,11 @@ class PackExpiredError(RuntimeError):
 @dataclass
 class LoadedPackEntry:
     pack_id: str
-    source: str  # "server" | "ephemeral"
+    source: str  # "server" | "ephemeral" | "local"
     filename: str
     bundle: CompiledSlangBundle
     service: TranslationService
+    source_path: str | None = None
     session_id: str | None = None
     last_accessed: float = 0.0
 
@@ -64,11 +66,19 @@ class PackStore:
         self._lock = threading.RLock()
 
         self._server_packs: dict[str, LoadedPackEntry] = {}
+        self._local_packs: OrderedDict[str, LoadedPackEntry] = OrderedDict()
         self._ephemeral_packs: OrderedDict[str, LoadedPackEntry] = OrderedDict()
         self._expired_by_session: dict[str, deque[str]] = {}
         self.evictions_by_reason: dict[str, int] = {"ttl": 0, "lru": 0, "deleted": 0}
 
         self.reload_server_packs()
+        for pack_path in getattr(config, "initial_pack_paths", ()):
+            try:
+                p = Path(pack_path)
+                if p.is_file():
+                    self.add_local_pack(p)
+            except Exception as exc:  # noqa: BLE001 - skip missing/corrupt persisted local paths on startup
+                self._logger.warning(f"Skipping local pack {pack_path}: {exc}")
 
     def _make_service(self, bundle: CompiledSlangBundle) -> TranslationService:
         return bundle.create_translation_service(
@@ -104,6 +114,48 @@ class PackStore:
     def server_pack_count(self) -> int:
         with self._lock:
             return len(self._server_packs)
+
+    def add_local_pack(self, path: Path) -> LoadedPackEntry:
+        """Load and pin a local-disc ``.slang`` file in desktop mode."""
+        resolved = Path(path).expanduser().resolve()
+        bundle = CompiledSlangBundle.load(
+            resolved,
+            max_uncompressed_bytes=self.config.max_pack_uncompressed_mb * 1024 * 1024,
+        )
+        digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:12]
+        pid = f"loc:{digest}"
+        entry = LoadedPackEntry(
+            pack_id=pid,
+            source="local",
+            filename=resolved.name,
+            source_path=str(resolved),
+            bundle=bundle,
+            service=self._make_service(bundle),
+            last_accessed=self._clock(),
+        )
+        with self._lock:
+            old = self._local_packs.get(pid)
+            if old is not None:
+                old.service.pronunciation_resolver.close()
+            self._local_packs[pid] = entry
+        return entry
+
+    def remove_local_pack(self, pack_id: str) -> str | None:
+        """Unpin a local-disc pack by ID, returning its file path if removed."""
+        with self._lock:
+            entry = self._local_packs.pop(pack_id, None)
+            if entry is None:
+                return None
+            entry.service.pronunciation_resolver.close()
+            return entry.source_path
+
+    def rebuild_services(self) -> None:
+        """Rebuild TranslationService objects across all loaded packs after parser/dictionary changes."""
+        with self._lock:
+            for collection in (self._server_packs, self._local_packs, self._ephemeral_packs):
+                for entry in collection.values():
+                    entry.service.pronunciation_resolver.close()
+                    entry.service = self._make_service(entry.bundle)
 
     def _record_expired(self, session_id: str, pack_id: str, reason: str) -> None:
         self.evictions_by_reason[reason] = self.evictions_by_reason.get(reason, 0) + 1
@@ -183,6 +235,7 @@ class PackStore:
         with self._lock:
             self.evict_expired()
             out = list(self._server_packs.values())
+            out.extend(self._local_packs.values())
             for entry in self._ephemeral_packs.values():
                 if entry.session_id == session_id:
                     out.append(entry)
@@ -194,6 +247,9 @@ class PackStore:
             srv = self._server_packs.get(pack_id)
             if srv is not None:
                 return srv
+            loc = self._local_packs.get(pack_id)
+            if loc is not None:
+                return loc
             eph = self._ephemeral_packs.get(pack_id)
             if eph is not None:
                 if eph.session_id != session_id:
@@ -210,6 +266,7 @@ class PackStore:
             self.evict_expired()
             return {
                 "server_packs": len(self._server_packs),
+                "local_packs": len(self._local_packs),
                 "active_ephemeral_packs": len(self._ephemeral_packs),
                 "evictions": dict(self.evictions_by_reason),
             }

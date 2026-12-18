@@ -21,6 +21,11 @@ class TranslatorCapabilitiesResponse(BaseModel):
     live_kaikki_enabled: bool
     parser_model: str = "en_core_web_md"
     parser_backend: str = "cpu"
+    local_desktop_mode: bool = False
+    nvidia_gpu_detected: bool = False
+    kaikki_offline_path: str | None = None
+    kaikki_entry_count: int | None = None
+    check_for_updates: bool = True
 
 
 class LanguageSummary(BaseModel):
@@ -31,14 +36,43 @@ class LanguageSummary(BaseModel):
 
 class PackSummary(BaseModel):
     pack_id: str
-    source: Literal["server", "ephemeral"]
+    source: Literal["server", "ephemeral", "local"]
     filename: str
+    source_path: str | None = None
     family_name: str
     root_node_id: str
     languages: list[LanguageSummary] = Field(default_factory=list)
     dataset_licence_policy: DatasetLicencePolicy
     licence_notice: str
     datasets_used: list[dict[str, str]] = Field(default_factory=list)
+
+
+class OpenLocalPackRequest(BaseModel):
+    path: str
+
+
+class SelectParserRequest(BaseModel):
+    model_id: str
+    backend: str = "auto"
+
+
+class InstallParserRequest(BaseModel):
+    model_id: str
+    use_cuda: bool = False
+
+
+class OfflineDictMountRequest(BaseModel):
+    path: str
+
+
+class OfflineDictBuildRequest(BaseModel):
+    input_path: str
+    output_path: str | None = None
+
+
+class UpdatePreferenceRequest(BaseModel):
+    check_for_updates: bool | None = None
+    dismissed_update_version: str | None = None
 
 
 class PacksListResponse(BaseModel):

@@ -23,3 +23,15 @@ frontend/dist/
 *.db
 *.jsonl
 *.jsonl.gz
+
+# Tauri desktop build artefacts & bundled Python runtime
+desktop/node_modules/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/src-tauri/resources/python-runtime/
+desktop/src-tauri/icons/*.ico
+desktop/src-tauri/icons/*.icns
+desktop/src-tauri/icons/*.png
+desktop/src-tauri/icons/android/
+desktop/src-tauri/icons/ios/
+!desktop/src-tauri/icons/app-icon.png

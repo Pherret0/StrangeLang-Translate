@@ -13,6 +13,7 @@ from strangelang_translator.translation.parsers.spacy_adapter import (
     list_spacy_parser_options,
     peek_spacy_backend,
     resolve_default_spacy_model,
+    spacy_model_is_installed,
 )
 
 __all__ = [
@@ -26,4 +27,5 @@ __all__ = [
     "peek_spacy_backend",
     "register_parser",
     "resolve_default_spacy_model",
+    "spacy_model_is_installed",
 ]

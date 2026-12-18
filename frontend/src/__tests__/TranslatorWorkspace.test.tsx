@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
@@ -247,5 +247,124 @@ describe("TranslatorWorkspace & Web App", () => {
     );
     expect(screen.queryByRole("button", { name: /Parser:/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: /Parser/i })).not.toBeInTheDocument();
+  });
+
+  it("enables Parser modal with CUDA option, Offline Dictionary modal, and update banner in local_desktop_mode", async () => {
+    const user = userEvent.setup();
+    const installCalls: Array<{ model_id: string; use_cuda: boolean }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/config")) {
+          return new Response(
+            JSON.stringify({
+              ...SAMPLE_CAPS,
+              local_desktop_mode: true,
+              nvidia_gpu_detected: true,
+              parser_model: "en_core_web_md",
+              parser_backend: "cpu"
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.endsWith("/api/packs")) {
+          return new Response(JSON.stringify({ packs: [SAMPLE_PACK] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" }
+          });
+        }
+        if (url.endsWith("/api/update-check")) {
+          return new Response(
+            JSON.stringify({
+              checked: true,
+              update_available: true,
+              current_version: "0.1.0",
+              latest_version: "0.2.0",
+              release_url: "https://github.com/Pherret0/StrangeLang-Translate/releases/tag/v0.2.0"
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.endsWith("/api/local/parser/options")) {
+          return new Response(
+            JSON.stringify({
+              current_model: "en_core_web_md",
+              current_backend: "cpu",
+              nvidia_gpu: { detected: true, name: "RTX 4070" },
+              overlay_dir: "C:/Users/test/AppData/Local/StrangeLang/parser_overlay/py313",
+              models: [
+                {
+                  id: "en_core_web_trf",
+                  label: "Best Accuracy (en_core_web_trf)",
+                  installed: false,
+                  download_size_hint: "~700 MB",
+                  summary: "Best overall grammar accuracy.",
+                  caveat: "Higher memory usage.",
+                  is_warning: false
+                },
+                {
+                  id: "en_core_web_md",
+                  label: "Fast & Balanced (en_core_web_md)",
+                  installed: true,
+                  download_size_hint: "~55 MB",
+                  summary: "Fast default model.",
+                  caveat: "Less accurate on complex dialogue.",
+                  is_warning: false
+                }
+              ]
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.endsWith("/api/local/parser/install")) {
+          const parsed = JSON.parse(String(init?.body ?? "{}"));
+          installCalls.push(parsed);
+          return new Response(
+            JSON.stringify({
+              job_id: "job_1",
+              model_id: parsed.model_id,
+              use_cuda: parsed.use_cuda,
+              status: "completed",
+              progress: 1.0,
+              stage: "Installed",
+              message: "Ready"
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.endsWith("/api/local/offline-dictionary")) {
+          return new Response(
+            JSON.stringify({ mounted: false, path: null, entry_count: null, size_bytes: null }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        });
+      })
+    );
+
+    render(<App />);
+    expect(await screen.findByText(/New version/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open .slang File…" })).toBeInTheDocument();
+
+    const parserBtn = await screen.findByRole("button", { name: /Parser: Fast & Balanced/i });
+    await user.click(parserBtn);
+    const parserDialog = await screen.findByRole("dialog", { name: "English Grammar Parser" });
+    expect(parserDialog).toBeInTheDocument();
+
+    const cudaCheckbox = screen.getByRole("checkbox", { name: /Use NVIDIA CUDA acceleration/i });
+    await user.click(cudaCheckbox);
+    await user.click(screen.getByRole("button", { name: "Install Model" }));
+    await waitFor(() => expect(installCalls).toHaveLength(1));
+    expect(installCalls[0]).toEqual({ model_id: "en_core_web_trf", use_cuda: true });
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await user.click(screen.getByRole("button", { name: "Offline Dictionary" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Offline Pronunciation Dictionary" })
+    ).toBeInTheDocument();
   });
 });

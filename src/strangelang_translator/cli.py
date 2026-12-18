@@ -3,13 +3,27 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import socket
 import sys
 import time
 from pathlib import Path
 
 from strangelang_translator.runtime.kaikki_index import build_kaikki_sqlite_index
 from strangelang_translator.runtime.lexicon_cache import prebake_permissive_dictionaries
+
+
+def _bind_server_socket(host: str, port: int) -> socket.socket:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((host, port))
+    sock.listen(128)
+    sock.setblocking(False)
+    return sock
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
@@ -38,9 +52,35 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         os.environ["STRANGELANG_TRF_BACKEND"] = str(args.trf_backend)
 
     from strangelang_translator.web.app import create_app
+    from strangelang_translator.web.config import TranslatorWebConfig
 
-    app = create_app()
-    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    cfg = TranslatorWebConfig.from_env()
+    if args.local_desktop:
+        cfg.local_desktop_mode = True
+    if args.token:
+        cfg.session_token = str(args.token)
+    if args.open_pack:
+        cfg.initial_pack_paths.extend(Path(p) for p in args.open_pack)
+
+    app = create_app(config=cfg)
+    if args.print_ready_json or args.port == 0:
+        sock = _bind_server_socket(args.host, int(args.port))
+        bound_port = int(sock.getsockname()[1])
+        if args.print_ready_json:
+            print(
+                json.dumps(
+                    {
+                        "port": bound_port,
+                        "token": cfg.session_token or "",
+                        "pid": os.getpid(),
+                    }
+                ),
+                flush=True,
+            )
+        uv_cfg = uvicorn.Config(app, host=args.host, port=bound_port, log_level="info")
+        uvicorn.Server(uv_cfg).run(sockets=[sock])
+    else:
+        uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
 
 
@@ -113,6 +153,28 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         choices=["auto", "onnx_dml", "onnx_cuda", "onnx_cpu", "pytorch"],
         help="Execution backend for en_core_web_trf (default auto: DirectML/CUDA/ONNX CPU).",
+    )
+    p_serve.add_argument(
+        "--local-desktop",
+        action="store_true",
+        help="Enable local desktop features (persistent packs, parser installer, offline dictionary manager).",
+    )
+    p_serve.add_argument(
+        "--open-pack",
+        action="append",
+        type=Path,
+        default=[],
+        help="Pre-open one or more local .slang pack paths in local desktop mode.",
+    )
+    p_serve.add_argument(
+        "--print-ready-json",
+        action="store_true",
+        help="Print a single JSON readiness line with bound port and token before serving.",
+    )
+    p_serve.add_argument(
+        "--token",
+        default=None,
+        help="Optional session token required for desktop localhost requests.",
     )
     p_serve.set_defaults(func=_cmd_serve)
 

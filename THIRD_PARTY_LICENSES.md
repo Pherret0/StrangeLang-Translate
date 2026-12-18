@@ -13,10 +13,22 @@
 | **LemmInflect** (`lemminflect`) | English morphological inflection and irregular detection | MIT Licence |
 | **FastAPI** (`fastapi`), **Uvicorn** (`uvicorn`), **python-multipart** | Web translator HTTP API and ASGI server | MIT / BSD Licence |
 | **React**, **Vite**, **TypeScript** | Reusable web translator user interface | MIT / Apache-2.0 Licence |
+| **Tauri v2**, `tauri-plugin-dialog`, `tauri-plugin-single-instance` | Native desktop application shell and OS file dialogs | MIT / Apache-2.0 Licence |
+| **uv** (`astral-sh/uv`) & standalone **CPython 3.13** (`python-build-standalone`) | Bundled relocatable Python runtime and on-demand parser installer | MIT / Apache-2.0 & PSF Licence |
+| **ONNX Runtime** (`onnxruntime`, `onnxruntime-directml`, `onnxruntime-gpu`) *(optional)* | Hardware-accelerated transformer parser execution | MIT Licence |
 
 ---
 
-## 2. Optional Linguistic Datasets
+## 2. Typography & Visual Assets
+
+### Alte DIN 1451 Mittelschrift (`din1451alt.ttf`)
+* **Author:** Peter Wiegel (CAT Fonts, `https://www.peter-wiegel.de/`)
+* **Usage:** Rendered raster `"SL"` application icon glyphs for the StrangeLang desktop applications.
+* **Licence:** **SIL Open Font License 1.1 (OFL-1.1)**
+
+---
+
+## 3. Optional Linguistic Datasets
 
 ### Britfone (British English Pronunciation Dictionary v3.0.1)
 * **Source:** Jose Llarena (`https://github.com/JoseLlarena/Britfone`, `britfone.main.3.0.1.csv`)
