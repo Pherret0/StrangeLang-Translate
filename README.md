@@ -6,6 +6,9 @@ It supports:
 - Bidirectional **English ↔ Conlang** and **Conlang ↔ Conlang** translation of prose and `.txt` files.
 - **Native Desktop Application** (Windows `.exe`, macOS `.dmg`, Linux `.AppImage`/`.deb` via Tauri v2) with `.slang` OS file associations, native Open File dialogues, one-click optional heavy parser model downloads (`en_core_web_trf` with ONNX DirectML/CPU or NVIDIA CUDA acceleration, `en_core_web_lg`, `en_core_web_sm`), and a built-in Offline Kaikki Dictionary SQLite manager.
 - Optional **IPA pronunciation** display alongside translated text.
+- Instant translation with clickable **Review Ambiguities** drawer (including Proper Noun re-tagging) and optional **Ask Before Translating** mode.
+- Both admin-mounted server packs (`/packs`) and **ephemeral session-local `.slang` uploads** stored strictly in server RAM with configurable idle TTL (and transparent browser IndexedDB re-attachment).
+- Runtime enforcement of each `.slang` pack's own `dataset_licence_policy` (`permissive_only` vs `allow_sharealike`), optional mounted full-English Wiktionary/Kaikki SQLite index (`KAIKKI_OFFLINE_DB`), and 3-tier rate limiting (`session` → `ip` → `global`) with JSON stdout telemetry and automatic local CMUdict fallback.
 
 ---
 
@@ -15,8 +18,11 @@ Pre-built native installers for Windows, macOS, and Linux are published from tag
 
 ### Key Desktop Capabilities
 - **Local `.slang` File Integration:** Double-click any `.slang` file to open it directly in StrangeLang Translator (additional files forward cleanly to the already-running single window).
-- **Offline-First Bundled Runtime:** Ships with a relocatable Python 3.13 + `uv` runtime, `en_core_web_md` (*Fast & Balanced*), and pre-baked permissive dictionaries (Britfone, CMUdict, WordNet 3.0) copied into your local user data directory on first launch (`%LOCALAPPDATA%\StrangeLang\`).
-- **On-Demand Heavy Parsers:** Open **Parser** in the top bar to install *Best Accuracy* (`en_core_web_trf`), *Large Vocabulary* (`en_core_web_lg`), or *Lightweight* (`en_core_web_sm`) into the shared user overlay (`%LOCALAPPDATA%\StrangeLang\parser_overlay\py313`). On NVIDIA GPU systems, an optional **Use NVIDIA CUDA acceleration** checkbox installs `onnxruntime-gpu` + CUDA 12 runtime wheels; otherwise DirectML (Windows) / ONNX CPU is used.
+- **Offline-First Bundled Runtime:** Ships with a relocatable Python 3.13 + `uv` runtime, `en_core_web_md` (*Fast & Balanced*), and pre-baked permissive dictionaries (Britfone, CMUdict, WordNet 3.0) copied into your local user data directory on first launch:
+  - Windows: `%LOCALAPPDATA%\StrangeLang\`
+  - macOS: `~/Library/Application Support/StrangeLang/`
+  - Linux: `~/.local/share/StrangeLang/` (or `$XDG_DATA_HOME/StrangeLang/`)
+- **On-Demand Heavy Parsers:** Open **Parser** in the top bar to install *Best Accuracy* (`en_core_web_trf`), *Large Vocabulary* (`en_core_web_lg`), or *Lightweight* (`en_core_web_sm`) into the shared user overlay (`parser_overlay/py313` inside the user data directory above). On NVIDIA GPU systems, an optional **Use NVIDIA CUDA acceleration** checkbox installs `onnxruntime-gpu` + CUDA 12 runtime wheels; otherwise DirectML (Windows) / ONNX CPU is used.
 - **Offline Kaikki SQLite Manager:** Click **Offline Dictionary** in the top bar to mount an existing `kaikki_en.sqlite` database or build one locally from a `.jsonl` / `.jsonl.gz` dump with live progress.
 
 ### Privacy & Network Behaviour
@@ -27,26 +33,45 @@ Pre-built native installers for Windows, macOS, and Linux are published from tag
   2. You click **Install Model** in the Parser modal (`github.com/explosion/spacy-models`, `download.pytorch.org`, `pypi.org`), or
   3. The opt-out release check queries GitHub Releases (`api.github.com/repos/Pherret0/StrangeLang-Translate/releases/latest`, toggleable permanently via **"Don't check for updates"**).
 
-### Building the Desktop Installer from Source (Windows)
-Prerequisites: Node.js 22+, Python 3.13+, `uv`, Rust (`rustup`), and Visual Studio 2022 C++ Build Tools.
+### Building the Desktop Installer from Source
 
+Common prerequisites across all operating systems:
+- **Node.js 22+**, **Python 3.13+**, **`uv`**, and **Rust** (`rustup` stable toolchain).
+
+OS-specific prerequisites:
+- **Windows:** Visual Studio 2022 Build Tools (`Microsoft.VisualStudio.Workload.VCTools` + Windows SDK).
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`).
+- **Linux (Debian / Ubuntu):**
+  ```bash
+  sudo apt-get update && sudo apt-get install -y \
+    libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+  ```
+
+**Build on Windows (PowerShell):**
 ```powershell
 # From translator/
 .\scripts\build_desktop.ps1
 ```
-Installers are written to `translator/desktop/src-tauri/target/release/bundle/nsis/`.
+Output NSIS installer: `translator/desktop/src-tauri/target/release/bundle/nsis/`.
+
+**Build on macOS / Linux (Bash / Zsh):**
+```bash
+# From translator/
+chmod +x scripts/build_desktop.sh
+./scripts/build_desktop.sh
+```
+Output bundles:
+- **macOS:** `translator/desktop/src-tauri/target/release/bundle/dmg/`
+- **Linux:** `translator/desktop/src-tauri/target/release/bundle/deb/` and `.../bundle/appimage/`
 
 ### Verifying Release Checksums & GPG Signatures
-Each GitHub Release includes `SHA256SUMS.txt` (and, when signed with the release signing key, `SHA256SUMS.txt.asc`):
+Each GitHub Release includes `SHA256SUMS.txt` (plus detached `SHA256SUMS.txt.asc` automatically generated by `.github/workflows/release-desktop.yml` whenever `GPG_PRIVATE_KEY` and optional `GPG_PASSPHRASE` repository secrets are configured):
 
 ```bash
 sha256sum -c SHA256SUMS.txt
 # Optional GPG verification when SHA256SUMS.txt.asc is present:
 gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
 ```
-- Instant translation with clickable **Review Ambiguities** drawer (including Proper Noun re-tagging) and optional **Ask Before Translating** mode.
-- Both admin-mounted server packs (`/packs`) and **ephemeral session-local `.slang` uploads** stored strictly in server RAM with configurable idle TTL (and transparent browser IndexedDB re-attachment).
-- Runtime enforcement of each `.slang` pack's own `dataset_licence_policy` (`permissive_only` vs `allow_sharealike`), optional mounted full-English Wiktionary/Kaikki SQLite index (`KAIKKI_OFFLINE_DB`), and 3-tier rate limiting (`session` → `ip` → `global`) with JSON stdout telemetry and automatic local CMUdict fallback.
 
 ---
 
