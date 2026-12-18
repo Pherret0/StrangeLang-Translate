@@ -64,6 +64,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
                 flush=True,
             )
 
+    from strangelang_translator.runtime.desktop_runtime import activate_parser_overlay
+
+    activate_parser_overlay()
+
     from strangelang_translator.web.app import create_app
     from strangelang_translator.web.config import TranslatorWebConfig
 

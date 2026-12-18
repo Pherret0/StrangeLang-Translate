@@ -33,8 +33,10 @@ from strangelang_translator.runtime.desktop_runtime import (
     validate_kaikki_sqlite_db,
 )
 from strangelang_translator.translation.parsers import (
+    SpacyParserAdapter,
     list_spacy_parser_options,
     peek_spacy_backend,
+    resolve_default_spacy_model,
     spacy_model_is_installed,
 )
 from strangelang_translator.web.config import TranslatorWebConfig
@@ -133,11 +135,22 @@ def create_app(
         if cfg.cache_dir is None and seeded_cache is not None:
             cfg.cache_dir = seeded_cache
         desktop_settings = load_desktop_settings()
-        if (
-            desktop_settings.preferred_parser_model
-            and spacy_model_is_installed(desktop_settings.preferred_parser_model)
-        ):
-            cfg.spacy_model = desktop_settings.preferred_parser_model
+        if not cfg.spacy_model_explicit:
+            if (
+                desktop_settings.preferred_parser_model
+                and spacy_model_is_installed(desktop_settings.preferred_parser_model)
+            ):
+                cfg.spacy_model = desktop_settings.preferred_parser_model
+            else:
+                cfg.spacy_model = resolve_default_spacy_model(
+                    None,
+                    fallback_order=(
+                        "en_core_web_trf",
+                        "en_core_web_md",
+                        "en_core_web_lg",
+                        "en_core_web_sm",
+                    ),
+                )
         if desktop_settings.trf_backend:
             cfg.trf_backend = desktop_settings.trf_backend
         if cfg.kaikki_offline_db is None and desktop_settings.kaikki_offline_db:
@@ -475,8 +488,16 @@ def create_app(
                     "message": f"Parser model '{model_id}' is not installed yet.",
                 },
             )
+        eff_backend = req.backend.strip() or "auto"
+        try:
+            adapter = SpacyParserAdapter(model_name=model_id, trf_backend=eff_backend)
+        except (RuntimeError, ValueError, ImportError, OSError) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "parser_load_failed", "message": str(exc)},
+            ) from exc
         cfg.spacy_model = model_id
-        cfg.trf_backend = req.backend.strip() or "auto"
+        cfg.trf_backend = eff_backend
         store.rebuild_services()
         settings = load_desktop_settings()
         settings.preferred_parser_model = cfg.spacy_model
@@ -485,7 +506,7 @@ def create_app(
         return JSONResponse(
             {
                 "current_model": cfg.spacy_model,
-                "current_backend": peek_spacy_backend(cfg.spacy_model, cfg.trf_backend),
+                "current_backend": adapter.active_backend,
             }
         )
 

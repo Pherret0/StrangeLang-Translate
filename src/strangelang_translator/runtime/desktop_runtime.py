@@ -8,6 +8,7 @@ index building, and opt-out GitHub release update checks.
 from __future__ import annotations
 
 import importlib
+import importlib.metadata
 import json
 import os
 import re
@@ -49,7 +50,7 @@ _SPACY_MODEL_WHEEL_URL: dict[str, str] = {
 _TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 _PYPI_SIMPLE_INDEX = "https://pypi.org/simple"
 
-_ACTIVATED_OVERLAY_DIRS: set[Path] = set()
+_REGISTERED_DLL_DIRS: set[Path] = set()
 _REGISTERED_DLL_HANDLES: list[Any] = []
 _RUNTIME_LOCK = threading.RLock()
 
@@ -162,16 +163,88 @@ def _register_windows_dll_dirs(site_dir: Path) -> None:
     if nvidia_root.is_dir():
         for bin_dir in nvidia_root.glob("*/bin"):
             if bin_dir.is_dir():
-                try:
-                    _REGISTERED_DLL_HANDLES.append(os.add_dll_directory(str(bin_dir)))
-                except OSError:
-                    pass
+                resolved_bin = bin_dir.resolve()
+                if resolved_bin not in _REGISTERED_DLL_DIRS:
+                    try:
+                        _REGISTERED_DLL_HANDLES.append(os.add_dll_directory(str(resolved_bin)))
+                        _REGISTERED_DLL_DIRS.add(resolved_bin)
+                    except OSError:
+                        pass
     ort_capi = site_dir / "onnxruntime" / "capi"
     if ort_capi.is_dir():
+        resolved_capi = ort_capi.resolve()
+        if resolved_capi not in _REGISTERED_DLL_DIRS:
+            try:
+                _REGISTERED_DLL_HANDLES.append(os.add_dll_directory(str(resolved_capi)))
+                _REGISTERED_DLL_DIRS.add(resolved_capi)
+            except OSError:
+                pass
+
+
+def _refresh_plugin_entry_points() -> None:
+    """Refresh cached import and ``catalogue`` entry points after overlay activation."""
+    importlib.invalidate_caches()
+    catalogue_mod = sys.modules.get("catalogue")
+    if catalogue_mod is not None:
         try:
-            _REGISTERED_DLL_HANDLES.append(os.add_dll_directory(str(ort_capi)))
-        except OSError:
+            catalogue_mod.AVAILABLE_ENTRY_POINTS = importlib.metadata.entry_points()
+        except (ImportError, AttributeError):
             pass
+
+
+def refresh_thinc_torch_compat() -> bool:
+    """Refresh cached ``torch`` bindings inside already-imported ``thinc`` modules."""
+    with _RUNTIME_LOCK:
+        thinc_compat = sys.modules.get("thinc.compat")
+        if thinc_compat is None:
+            return False
+        if (
+            getattr(thinc_compat, "has_torch", False) is True
+            and getattr(thinc_compat, "torch", None) is not None
+        ):
+            return True
+        try:
+            import torch
+            import torch.utils.dlpack  # noqa: F401
+            from packaging.version import Version
+        except ImportError:
+            return False
+
+        has_torch_cuda_gpu = bool(torch.cuda.device_count() != 0)
+        has_torch_mps = bool(
+            hasattr(torch.backends, "mps") and torch.backends.mps.is_built()
+        )
+        has_torch_mps_gpu = bool(has_torch_mps and torch.backends.mps.is_available())
+        torch_version = Version(str(torch.__version__))
+        amp_common = getattr(getattr(torch.cuda, "amp", None), "common", None)
+        amp_not_avail = (
+            bool(amp_common.amp_definitely_not_available())
+            if (amp_common is not None and hasattr(amp_common, "amp_definitely_not_available"))
+            else True
+        )
+        has_torch_amp = bool(torch_version >= Version("1.9.0") and not amp_not_avail)
+        has_gpu = bool(getattr(thinc_compat, "has_cupy_gpu", False) or has_torch_mps_gpu)
+        updates: dict[str, Any] = {
+            "torch": torch,
+            "has_torch": True,
+            "has_torch_cuda_gpu": has_torch_cuda_gpu,
+            "has_torch_mps": has_torch_mps,
+            "has_torch_mps_gpu": has_torch_mps_gpu,
+            "has_torch_gpu": has_torch_cuda_gpu,
+            "torch_version": torch_version,
+            "has_torch_amp": has_torch_amp,
+            "has_gpu": has_gpu,
+        }
+        thinc_compat.__dict__.update(updates)
+        for name, mod in list(sys.modules.items()):
+            if mod is not None and (name == "thinc" or name.startswith("thinc.")):
+                mod_dict = getattr(mod, "__dict__", None)
+                if not mod_dict:
+                    continue
+                for key, val in updates.items():
+                    if key in mod_dict:
+                        mod_dict[key] = val
+        return True
 
 
 def activate_parser_overlay(data_dir: Path | None = None) -> Path | None:
@@ -189,12 +262,10 @@ def activate_parser_overlay(data_dir: Path | None = None) -> Path | None:
             resolved_str = str(resolved)
             if resolved_str not in sys.path:
                 sys.path.insert(0, resolved_str)
-            if resolved not in _ACTIVATED_OVERLAY_DIRS:
-                _register_windows_dll_dirs(resolved)
-                _ACTIVATED_OVERLAY_DIRS.add(resolved)
+            _register_windows_dll_dirs(resolved)
             if activated is None:
                 activated = resolved
-        importlib.invalidate_caches()
+        _refresh_plugin_entry_points()
     return activated
 
 
@@ -479,6 +550,8 @@ class ParserInstallManager:
                 return
 
             activate_parser_overlay(self._data_dir)
+            if job.model_id == "en_core_web_trf":
+                refresh_thinc_torch_compat()
             done = self._update_job(
                 job_id,
                 status="completed",

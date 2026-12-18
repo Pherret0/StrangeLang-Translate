@@ -185,6 +185,7 @@ def peek_spacy_backend(model_name: str, trf_backend: str = "auto") -> str:
         return "cpu"
     if norm_backend == "pytorch":
         return "pytorch"
+    _activate_overlay_safe()
     try:
         import onnxruntime as ort
         from strangelang_translator.translation.parsers.onnx_trf import resolve_onnx_provider
@@ -213,6 +214,20 @@ def _load_spacy_cached(
                 f"spaCy model '{model_name}' is not installed. "
                 f"Install it with: python -m spacy download {model_name}"
             )
+        if "trf" in model_name.lower():
+            try:
+                from strangelang_translator.runtime.desktop_runtime import (
+                    refresh_thinc_torch_compat,
+                )
+
+                refresh_thinc_torch_compat()
+            except ImportError:
+                pass
+            for _mod in ("spacy_curated_transformers", "spacy_transformers"):
+                try:
+                    __import__(_mod)
+                except ImportError:
+                    pass
         nlp = spacy.load(model_name)
         if "transformer" in nlp.pipe_names:
             active_backend = accelerate_trf_with_onnx(

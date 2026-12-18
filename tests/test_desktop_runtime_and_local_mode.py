@@ -23,6 +23,7 @@ from strangelang_translator.runtime.desktop_runtime import (
     get_app_data_dir,
     get_parser_overlay_dir,
     load_desktop_settings,
+    refresh_thinc_torch_compat,
     save_desktop_settings,
     validate_kaikki_sqlite_db,
 )
@@ -288,3 +289,148 @@ def test_local_desktop_mode_pack_persistence_dict_and_update_prefs(
     deleted = client2.delete(f"/api/local/packs/{pack_id}")
     assert deleted.status_code == 200
     assert load_desktop_settings().local_pack_paths == []
+
+
+def test_activate_parser_overlay_refreshes_catalogue_entry_points(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import types
+
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("STRANGELANG_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    overlay_dir = get_parser_overlay_dir()
+    overlay_dir.mkdir(parents=True, exist_ok=True)
+
+    sentinel = object()
+    fake_catalogue = types.ModuleType("catalogue")
+    fake_catalogue.AVAILABLE_ENTRY_POINTS = sentinel  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "catalogue", fake_catalogue)
+
+    fresh_eps = ("fresh_ep",)
+    with patch("importlib.metadata.entry_points", return_value=fresh_eps):
+        activate_parser_overlay()
+
+    assert fake_catalogue.AVAILABLE_ENTRY_POINTS == fresh_eps
+
+
+def test_refresh_thinc_torch_compat_updates_stale_thinc_modules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.__version__ = "2.6.0+cpu"  # type: ignore[attr-defined]
+    fake_cuda = types.SimpleNamespace(
+        device_count=lambda: 0,
+        amp=types.SimpleNamespace(
+            common=types.SimpleNamespace(amp_definitely_not_available=lambda: True)
+        ),
+    )
+    fake_torch.cuda = fake_cuda  # type: ignore[attr-defined]
+    fake_torch.backends = types.SimpleNamespace(  # type: ignore[attr-defined]
+        mps=types.SimpleNamespace(is_built=lambda: False, is_available=lambda: False)
+    )
+    fake_dlpack = types.ModuleType("torch.utils.dlpack")
+    fake_utils = types.ModuleType("torch.utils")
+    fake_utils.dlpack = fake_dlpack  # type: ignore[attr-defined]
+    fake_torch.utils = fake_utils  # type: ignore[attr-defined]
+
+    stale_compat = types.ModuleType("thinc.compat")
+    stale_compat.torch = None  # type: ignore[attr-defined]
+    stale_compat.has_torch = False  # type: ignore[attr-defined]
+    stale_compat.has_torch_cuda_gpu = False  # type: ignore[attr-defined]
+    stale_compat.has_torch_mps = False  # type: ignore[attr-defined]
+    stale_compat.has_torch_mps_gpu = False  # type: ignore[attr-defined]
+    stale_compat.has_torch_gpu = False  # type: ignore[attr-defined]
+    stale_compat.has_torch_amp = False  # type: ignore[attr-defined]
+    stale_compat.has_cupy_gpu = False  # type: ignore[attr-defined]
+    stale_compat.has_gpu = False  # type: ignore[attr-defined]
+
+    stale_scaler = types.ModuleType("thinc.shims.pytorch_grad_scaler")
+    stale_scaler.torch = None  # type: ignore[attr-defined]
+    stale_scaler.has_torch_amp = False  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "torch.utils", fake_utils)
+    monkeypatch.setitem(sys.modules, "torch.utils.dlpack", fake_dlpack)
+    monkeypatch.setitem(sys.modules, "thinc.compat", stale_compat)
+    monkeypatch.setitem(sys.modules, "thinc.shims.pytorch_grad_scaler", stale_scaler)
+
+    assert refresh_thinc_torch_compat() is True
+    assert stale_compat.torch is fake_torch
+    assert stale_compat.has_torch is True
+    assert stale_scaler.torch is fake_torch
+    assert stale_scaler.has_torch_amp is False
+
+
+def test_local_desktop_defaults_to_trf_when_installed_and_hosted_stays_md(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("STRANGELANG_DATA_DIR", str(data_dir))
+    monkeypatch.delenv("STRANGELANG_SPACY_MODEL", raising=False)
+
+    with (
+        patch("spacy.util.is_package", side_effect=lambda name: name in {"en_core_web_trf", "en_core_web_md"}),
+        patch(
+            "strangelang_translator.web.app.spacy_model_is_installed",
+            side_effect=lambda name: name in {"en_core_web_trf", "en_core_web_md"},
+        ),
+    ):
+        local_app = create_app(
+            TranslatorWebConfig(
+                packs_dir=tmp_path / "packs",
+                static_dir=None,
+                local_desktop_mode=True,
+            )
+        )
+        hosted_app = create_app(
+            TranslatorWebConfig(
+                packs_dir=tmp_path / "packs",
+                static_dir=None,
+                local_desktop_mode=False,
+            )
+        )
+
+    assert local_app.state.config.spacy_model == "en_core_web_trf"
+    assert hosted_app.state.config.spacy_model == "en_core_web_md"
+
+
+def test_local_parser_select_returns_400_on_load_value_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("STRANGELANG_DATA_DIR", str(data_dir))
+
+    app = create_app(
+        TranslatorWebConfig(
+            packs_dir=tmp_path / "packs",
+            static_dir=None,
+            local_desktop_mode=True,
+        )
+    )
+    app.state.config.spacy_model = "en_core_web_md"
+    client = TestClient(app)
+
+    with (
+        patch(
+            "strangelang_translator.web.app.spacy_model_is_installed",
+            return_value=True,
+        ),
+        patch(
+            "strangelang_translator.web.app.SpacyParserAdapter",
+            side_effect=ValueError("[E002] Can't find factory for 'curated_transformer'"),
+        ),
+    ):
+        resp = client.post(
+            "/api/local/parser/select",
+            json={"model_id": "en_core_web_trf", "backend": "auto"},
+        )
+
+    assert resp.status_code == 400
+    body = resp.json()
+    assert body["detail"]["code"] == "parser_load_failed"
+    assert "curated_transformer" in body["detail"]["message"]
+    assert app.state.config.spacy_model == "en_core_web_md"

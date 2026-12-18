@@ -423,6 +423,15 @@ export const App: React.FC = () => {
               parser_model: res.current_model,
               parser_backend: res.current_backend
             }));
+            setParserInfo((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    current_model: res.current_model,
+                    current_backend: res.current_backend
+                  }
+                : prev
+            );
           }}
           onStartInstall={(modelId, useCuda) => apiClient.installLocalParser(modelId, useCuda)}
           onPollInstall={(jobId) => apiClient.getLocalParserInstallStatus(jobId)}

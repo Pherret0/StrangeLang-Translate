@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { ParserInstallJob, ParserOption } from "../types/translator";
 
 export interface ParserModalProps {
@@ -42,36 +42,78 @@ export const ParserModal: React.FC<ParserModalProps> = ({
   const [installJob, setInstallJob] = useState<ParserInstallJob | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const onPollInstallRef = useRef(onPollInstall);
+  const onInstalledRefreshRef = useRef(onInstalledRefresh);
+  const onSelectModelRef = useRef(onSelectModel);
+  onPollInstallRef.current = onPollInstall;
+  onInstalledRefreshRef.current = onInstalledRefresh;
+  onSelectModelRef.current = onSelectModel;
+
   useEffect(() => {
     setSelected(currentModel);
     setError(null);
   }, [currentModel, open]);
 
+  const installJobId = installJob?.job_id ?? null;
+  const installJobStatus = installJob?.status ?? null;
+
   useEffect(() => {
     if (
       !open ||
-      !installJob ||
-      !onPollInstall ||
-      (installJob.status !== "queued" && installJob.status !== "running")
+      !installJobId ||
+      !onPollInstallRef.current ||
+      (installJobStatus !== "queued" && installJobStatus !== "running")
     ) {
       return;
     }
+    let unmounted = false;
+    let inFlight = false;
     const timer = window.setInterval(async () => {
+      if (unmounted || inFlight || !onPollInstallRef.current) return;
+      inFlight = true;
       try {
-        const snap = await onPollInstall(installJob.job_id);
+        const snap = await onPollInstallRef.current(installJobId);
+        if (unmounted) return;
         setInstallJob(snap);
         if (snap.status === "completed") {
-          await onInstalledRefresh?.();
+          window.clearInterval(timer);
+          await onInstalledRefreshRef.current?.();
+          if (unmounted) return;
           setSelected(snap.model_id);
+          setBusy(true);
+          try {
+            const backend =
+              snap.model_id === "en_core_web_trf" && snap.use_cuda ? "onnx_cuda" : "auto";
+            await onSelectModelRef.current(snap.model_id, backend);
+            await onInstalledRefreshRef.current?.();
+          } catch (selectErr) {
+            if (!unmounted) {
+              setError(
+                selectErr instanceof Error
+                  ? selectErr.message
+                  : "Model installed, but failed to activate it."
+              );
+            }
+          } finally {
+            if (!unmounted) setBusy(false);
+          }
         } else if (snap.status === "failed") {
+          window.clearInterval(timer);
           setError(snap.error || "Parser installation failed.");
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to check installation progress.");
+        if (!unmounted) {
+          setError(err instanceof Error ? err.message : "Failed to check installation progress.");
+        }
+      } finally {
+        inFlight = false;
       }
     }, 800);
-    return () => window.clearInterval(timer);
-  }, [open, installJob, onPollInstall, onInstalledRefresh]);
+    return () => {
+      unmounted = true;
+      window.clearInterval(timer);
+    };
+  }, [open, installJobId, installJobStatus]);
 
   if (!open) return null;
 
@@ -124,7 +166,8 @@ export const ParserModal: React.FC<ParserModalProps> = ({
     setBusy(true);
     setError(null);
     try {
-      await onSelectModel(modelId);
+      const backend = modelId === "en_core_web_trf" && useCuda ? "onnx_cuda" : "auto";
+      await onSelectModel(modelId, backend);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update parser.");
     } finally {

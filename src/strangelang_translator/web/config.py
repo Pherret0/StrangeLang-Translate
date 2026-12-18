@@ -64,6 +64,7 @@ class TranslatorWebConfig(BaseModel):
     trust_proxy_headers: bool = False
     static_dir: Path | None = None
     spacy_model: str = "en_core_web_md"
+    spacy_model_explicit: bool = False
     trf_backend: str = "auto"
     local_desktop_mode: bool = False
     session_token: str | None = None
@@ -97,5 +98,6 @@ class TranslatorWebConfig(BaseModel):
             trust_proxy_headers=_parse_bool(os.environ.get("TRUST_PROXY_HEADERS"), False),
             static_dir=_default_static_dir(),
             spacy_model=model_raw or "en_core_web_md",
+            spacy_model_explicit=bool(model_raw),
             trf_backend=backend_raw or "auto",
         )
