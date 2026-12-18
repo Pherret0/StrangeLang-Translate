@@ -87,40 +87,37 @@ _DEFAULT_TRANSLATOR_MODEL_ORDER: tuple[str, ...] = (
 SPACY_PARSER_CATALOGUE: tuple[dict[str, Any], ...] = (
     {
         "id": "en_core_web_trf",
-        "label": "Transformer (en_core_web_trf)",
+        "label": "Best Accuracy (en_core_web_trf)",
         "recommended_for_studio": True,
-        "summary": "RoBERTa-based contextual parser; strongest syntax, dialogue attribution, and head accuracy (auto ONNX DirectML/CPU).",
+        "summary": "Best overall grammar and context accuracy.",
         "caveat": (
-            "In niche cases involving archaic or specialist vocabulary (such as nautical terms like 'jib'), "
-            "static word-vector models like en_core_web_md can occasionally tag nouns more reliably."
+            "For archaic or specialist vocabulary (such as nautical 'jib'), "
+            "Fast & Balanced can occasionally recognise rare nouns better."
         ),
         "is_warning": False,
     },
     {
         "id": "en_core_web_md",
-        "label": "Medium Vectors (en_core_web_md)",
+        "label": "Fast & Balanced (en_core_web_md)",
         "recommended_for_studio": False,
-        "summary": "Fast CNN + static word vectors (~40 MB); default for Web Translator and light/archaic-vocabulary fallback.",
-        "caveat": "Strong lexical tagging at ~3.6 ms/sentence, though syntactic head attachment (~14%) and inverted dialogue are weaker than trf.",
+        "summary": "Faster and lighter; helpful for archaic or specialist vocabulary.",
+        "caveat": "Less accurate on complex sentences and dialogue.",
         "is_warning": False,
     },
     {
         "id": "en_core_web_lg",
-        "label": "Large Vectors (en_core_web_lg)",
+        "label": "Large Vocabulary (en_core_web_lg)",
         "recommended_for_studio": False,
-        "summary": "Larger static word vectors (~560 MB); similar accuracy to md with slightly better coverage of uncommon literary words.",
-        "caveat": "Uses significantly more RAM (~887 MB) than md without consistent syntax improvements over md.",
+        "summary": "Broader coverage of uncommon literary words.",
+        "caveat": "Uses noticeably more memory with similar grammar accuracy to Fast & Balanced.",
         "is_warning": False,
     },
     {
         "id": "en_core_web_sm",
-        "label": "Small Legacy (en_core_web_sm)",
+        "label": "Lightweight / Legacy (en_core_web_sm)",
         "recommended_for_studio": False,
-        "summary": "Minimal pipeline (~12 MB) with no word vectors; fastest cold load.",
-        "caveat": (
-            "Warning: Legacy sm-only repair heuristics have been removed. Choosing en_core_web_sm may miss rare nouns, "
-            "verb-noun homographs (e.g. imperatives/plural predicates), hyphenated compounds, and proper-name boundaries."
-        ),
+        "summary": "Smallest download for very low-memory machines.",
+        "caveat": "Warning: May misread rare nouns, ambiguous words, and proper names.",
         "is_warning": True,
     },
 )
