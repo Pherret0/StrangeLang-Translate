@@ -57,28 +57,47 @@
       letter-spacing: 0.04em;
       margin-bottom: 1rem;
     }
-    h1 { margin: 0 0 0.4rem; font-size: 1.15rem; font-weight: 600; }
-    p { margin: 0 0 1.4rem; font-size: 0.9rem; color: var(--muted); }
+    h1 { margin: 0 0 0.75rem; font-size: 1.15rem; font-weight: 600; }
+    .meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 0.5rem;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+    .pct {
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      color: var(--text);
+    }
     .track {
       width: 100%;
-      height: 8px;
+      height: 9px;
       border-radius: 999px;
       background: var(--track);
       overflow: hidden;
-      margin-bottom: 0.5rem;
     }
     .bar {
-      width: 40%;
+      position: relative;
+      width: 8%;
       height: 100%;
       border-radius: 999px;
-      background: linear-gradient(90deg, var(--bar), var(--bar-hi), var(--bar));
-      animation: slide 1.2s ease-in-out infinite;
+      background: linear-gradient(90deg, var(--bar), var(--bar-hi));
+      transition: width 0.35s ease;
+      overflow: hidden;
     }
-    .track.secondary { height: 5px; width: 72%; margin: 0.45rem auto 0; }
-    .track.secondary .bar { animation-duration: 1.55s; animation-delay: -0.45s; }
-    @keyframes slide {
-      0% { transform: translateX(-115%); }
-      100% { transform: translateX(265%); }
+    .bar::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.32), transparent);
+      animation: sheen 1.4s ease-in-out infinite;
+    }
+    @keyframes sheen {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(100%); }
     }
     .err {
       display: none;
@@ -97,18 +116,70 @@
   <div class="panel">
     <div class="mark">SL</div>
     <h1>StrangeLang Translator</h1>
-    <p id="status">Initialising local translation engine…</p>
-    <div class="track"><div class="bar"></div></div>
-    <div class="track secondary"><div class="bar"></div></div>
+    <div class="meta">
+      <span id="status">Initialising local translation engine…</span>
+      <span id="pct" class="pct">8%</span>
+    </div>
+    <div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="8" id="progress-role">
+      <div id="bar" class="bar"></div>
+    </div>
     <div id="err" class="err"></div>
   </div>
   <script>
-    window.__SL_STARTUP_ERROR__ = function (msg) {
-      document.getElementById("status").textContent = "Startup error";
-      var el = document.getElementById("err");
-      el.textContent = msg;
-      el.style.display = "block";
-    };
+    (function () {
+      var currentPct = 8;
+      var targetCeiling = 38;
+      var done = false;
+      var barEl = document.getElementById("bar");
+      var pctEl = document.getElementById("pct");
+      var statusEl = document.getElementById("status");
+      var roleEl = document.getElementById("progress-role");
+
+      function render(pct) {
+        var clamped = Math.max(0, Math.min(100, Math.round(pct)));
+        if (clamped < currentPct && clamped !== 0) return;
+        currentPct = clamped;
+        barEl.style.width = clamped + "%";
+        pctEl.textContent = clamped + "%";
+        roleEl.setAttribute("aria-valuenow", String(clamped));
+      }
+
+      var trickle = window.setInterval(function () {
+        if (done) {
+          window.clearInterval(trickle);
+          return;
+        }
+        if (currentPct < targetCeiling && currentPct < 92) {
+          render(currentPct + 1);
+        }
+      }, 450);
+
+      window.__SL_STARTUP_PROGRESS__ = function (percent, message) {
+        var p = Number(percent);
+        if (!Number.isNaN(p)) {
+          if (p >= 100) {
+            done = true;
+            window.clearInterval(trickle);
+            render(100);
+          } else {
+            render(p);
+            targetCeiling = Math.min(92, Math.max(targetCeiling, Math.round(p) + 18));
+          }
+        }
+        if (typeof message === "string" && message.trim()) {
+          statusEl.textContent = message;
+        }
+      };
+
+      window.__SL_STARTUP_ERROR__ = function (msg) {
+        done = true;
+        window.clearInterval(trickle);
+        statusEl.textContent = "Startup error";
+        var el = document.getElementById("err");
+        el.textContent = msg;
+        el.style.display = "block";
+      };
+    })();
   </script>
 </body>
 </html>

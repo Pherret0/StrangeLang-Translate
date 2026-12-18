@@ -78,6 +78,61 @@ struct ReadyHandshake {
     port: u16,
 }
 
+#[derive(Deserialize)]
+struct StartupProgressEvent {
+    event: String,
+    percent: u8,
+    message: String,
+}
+
+fn send_startup_progress(app: &tauri::AppHandle, percent: u8, message: &str) {
+    if let Some(win) = app.get_webview_window("main") {
+        let js = format!(
+            "window.__SL_STARTUP_PROGRESS__ && window.__SL_STARTUP_PROGRESS__({}, {});",
+            percent,
+            serde_json::to_string(message).unwrap_or_else(|_| "\"Starting…\"".into())
+        );
+        let _ = win.eval(&js);
+    }
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") {
+        return Err("Only https:// URLs may be opened externally.".into());
+    }
+    if !trimmed.bytes().all(|b| {
+        b.is_ascii_graphic()
+            && !matches!(b, b'"' | b'\'' | b'&' | b'|' | b'<' | b'>' | b'^' | b'$' | b'`')
+    }) {
+        return Err("URL contains unsupported characters.".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", trimmed])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    Ok(())
+}
+
 fn find_runtime_root(app: &tauri::AppHandle) -> Option<PathBuf> {
     if let Ok(res_dir) = app.path().resource_dir() {
         for cand in [
@@ -203,6 +258,7 @@ pub fn run() {
             #[cfg(windows)]
             job: Mutex::new(None),
         })
+        .invoke_handler(tauri::generate_handler![open_external_url])
         .setup(move |app| {
             let app_handle = app.handle().clone();
             let open_packs = initial_slang_files.clone();
@@ -263,6 +319,7 @@ pub fn run() {
 
             match cmd.spawn() {
                 Ok(mut child) => {
+                    send_startup_progress(&app_handle, 20, "Launching local Python runtime…");
                     let stdout = child.stdout.take();
                     #[cfg(windows)]
                     let job_handle = attach_kill_on_close_job(&child);
@@ -286,8 +343,21 @@ pub fn run() {
                         for line in reader.lines().map_while(Result::ok) {
                             let trimmed = line.trim();
                             if !navigated && trimmed.starts_with('{') {
+                                if let Ok(prog) =
+                                    serde_json::from_str::<StartupProgressEvent>(trimmed)
+                                {
+                                    if prog.event == "startup_progress" {
+                                        send_startup_progress(
+                                            &app_handle,
+                                            prog.percent,
+                                            &prog.message,
+                                        );
+                                        continue;
+                                    }
+                                }
                                 if let Ok(ready) = serde_json::from_str::<ReadyHandshake>(trimmed) {
                                     navigated = true;
+                                    send_startup_progress(&app_handle, 100, "Opening workspace…");
                                     let target_url = format!(
                                         "http://127.0.0.1:{}/?token={}",
                                         ready.port, token

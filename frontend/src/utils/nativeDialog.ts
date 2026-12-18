@@ -77,5 +77,16 @@ export async function pickSaveFile(options?: {
 
 export function openExternalUrl(url: string): void {
   if (!url) return;
+  if (isTauriRuntime()) {
+    void (async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("open_external_url", { url });
+      } catch {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    })();
+    return;
+  }
   window.open(url, "_blank", "noopener,noreferrer");
 }

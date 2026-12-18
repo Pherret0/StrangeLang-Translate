@@ -35,6 +35,7 @@ export const OfflineDictionaryModal: React.FC<OfflineDictionaryModalProps> = ({
   const [buildJob, setBuildJob] = useState<KaikkiBuildJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [copiedDumpUrl, setCopiedDumpUrl] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -217,17 +218,45 @@ export const OfflineDictionaryModal: React.FC<OfflineDictionaryModalProps> = ({
             }}
           >
             Download <span className="st-code">raw-wiktextract-data.jsonl.gz</span> (~2.9 GB) from{" "}
+            <a
+              href="https://kaikki.org/dictionary/rawdata.html"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="st-code"
+              style={{
+                color: "var(--accent)",
+                textDecoration: "underline",
+                userSelect: "text",
+                wordBreak: "break-all"
+              }}
+              onClick={(e) => {
+                if (isTauriRuntime()) {
+                  e.preventDefault();
+                  openExternalUrl("https://kaikki.org/dictionary/rawdata.html");
+                }
+              }}
+            >
+              https://kaikki.org/dictionary/rawdata.html
+            </a>{" "}
             <button
               type="button"
               className="sl-btn"
               style={{
-                padding: "0.08rem 0.4rem",
-                fontSize: "0.76rem",
+                padding: "0.08rem 0.45rem",
+                fontSize: "0.74rem",
                 verticalAlign: "baseline"
               }}
-              onClick={() => openExternalUrl("https://kaikki.org/dictionary/rawdata.html")}
+              onClick={() => {
+                void navigator.clipboard
+                  ?.writeText("https://kaikki.org/dictionary/rawdata.html")
+                  .then(() => {
+                    setCopiedDumpUrl(true);
+                    window.setTimeout(() => setCopiedDumpUrl(false), 1800);
+                  })
+                  .catch(() => undefined);
+              }}
             >
-              kaikki.org/dictionary/rawdata.html
+              {copiedDumpUrl ? "Copied" : "Copy URL"}
             </button>
             . Keep the <span className="st-code">.jsonl.gz</span> file compressed (the builder
             streams it directly in constant memory); the finished{" "}

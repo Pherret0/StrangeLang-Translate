@@ -51,6 +51,19 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     if args.trf_backend:
         os.environ["STRANGELANG_TRF_BACKEND"] = str(args.trf_backend)
 
+    if args.print_ready_json or args.port == 0:
+        if args.print_ready_json:
+            print(
+                json.dumps(
+                    {
+                        "event": "startup_progress",
+                        "percent": 45,
+                        "message": "Loading translation engine…",
+                    }
+                ),
+                flush=True,
+            )
+
     from strangelang_translator.web.app import create_app
     from strangelang_translator.web.config import TranslatorWebConfig
 
@@ -64,6 +77,17 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
     app = create_app(config=cfg)
     if args.print_ready_json or args.port == 0:
+        if args.print_ready_json:
+            print(
+                json.dumps(
+                    {
+                        "event": "startup_progress",
+                        "percent": 80,
+                        "message": "Binding local server…",
+                    }
+                ),
+                flush=True,
+            )
         sock = _bind_server_socket(args.host, int(args.port))
         bound_port = int(sock.getsockname()[1])
         if args.print_ready_json:

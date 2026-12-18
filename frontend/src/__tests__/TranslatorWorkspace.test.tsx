@@ -375,6 +375,9 @@ describe("TranslatorWorkspace & Web App", () => {
       await screen.findByRole("dialog", { name: "Offline Pronunciation Dictionary" })
     ).toBeInTheDocument();
     expect(screen.getByText(/raw-wiktextract-data\.jsonl\.gz/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /kaikki\.org\/dictionary\/rawdata\.html/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /https:\/\/kaikki\.org\/dictionary\/rawdata\.html/i })
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy URL" })).toBeInTheDocument();
   });
 });
