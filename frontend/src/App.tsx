@@ -29,29 +29,43 @@ function resolveInitialTheme(): ThemeMode {
   return "light";
 }
 
+function formatParserShortName(model?: string): string {
+  switch (model) {
+    case "en_core_web_trf":
+      return "Best Accuracy";
+    case "en_core_web_md":
+      return "Fast & Balanced";
+    case "en_core_web_lg":
+      return "Large Vocabulary";
+    case "en_core_web_sm":
+      return "Lightweight / Legacy";
+    default:
+      return model || "";
+  }
+}
+
+function formatParserBackendShort(backend?: string): string {
+  return backend === "onnx_dml" || backend === "onnx_cuda" ? "GPU" : "CPU";
+}
+
+function formatParserBackendTooltip(backend?: string): string {
+  switch (backend) {
+    case "onnx_dml":
+      return "GPU accelerated (ONNX DirectML)";
+    case "onnx_cuda":
+      return "GPU accelerated (ONNX CUDA)";
+    case "onnx_cpu":
+      return "CPU (ONNX)";
+    case "pytorch":
+      return "CPU (PyTorch)";
+    default:
+      return "CPU";
+  }
+}
+
 function formatParserBadge(model?: string, backend?: string): string | null {
   if (!model) return null;
-  const shortModel =
-    model === "en_core_web_trf"
-      ? "Transformer"
-      : model === "en_core_web_md"
-        ? "Medium"
-        : model === "en_core_web_lg"
-          ? "Large"
-          : model === "en_core_web_sm"
-            ? "Small"
-            : model;
-  const shortBackend =
-    backend === "onnx_dml"
-      ? "DirectML GPU"
-      : backend === "onnx_cuda"
-        ? "CUDA GPU"
-        : backend === "onnx_cpu"
-          ? "ONNX CPU"
-          : backend === "pytorch"
-            ? "PyTorch CPU"
-            : "CPU";
-  return `Parser: ${shortModel} (${shortBackend})`;
+  return `Parser: ${formatParserShortName(model)} (${formatParserBackendShort(backend)})`;
 }
 
 export const App: React.FC = () => {
@@ -172,7 +186,7 @@ export const App: React.FC = () => {
           {capabilities.parser_model && (
             <span
               className="sl-badge-oss"
-              title={`Active parser: ${capabilities.parser_model} (${capabilities.parser_backend ?? "cpu"})`}
+              title={`Active English parser: ${formatParserShortName(capabilities.parser_model)} (${capabilities.parser_model}, ${formatParserBackendTooltip(capabilities.parser_backend)})`}
             >
               {formatParserBadge(capabilities.parser_model, capabilities.parser_backend)}
             </span>

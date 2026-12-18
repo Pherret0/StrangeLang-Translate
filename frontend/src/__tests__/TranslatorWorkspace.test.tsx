@@ -215,4 +215,37 @@ describe("TranslatorWorkspace & Web App", () => {
     await user.click(screen.getByRole("button", { name: /Licence: Permissive Only/i }));
     expect(await screen.findByText(/Britfone/)).toBeInTheDocument();
   });
+
+  it("displays a passive plain-English parser badge in the header without a switch button", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/config")) {
+          return new Response(
+            JSON.stringify({
+              ...SAMPLE_CAPS,
+              parser_model: "en_core_web_md",
+              parser_backend: "cpu"
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(JSON.stringify({ packs: [SAMPLE_PACK] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        });
+      })
+    );
+
+    render(<App />);
+    const badge = await screen.findByText("Parser: Fast & Balanced (CPU)");
+    expect(badge.tagName).toBe("SPAN");
+    expect(badge).toHaveAttribute(
+      "title",
+      "Active English parser: Fast & Balanced (en_core_web_md, CPU)"
+    );
+    expect(screen.queryByRole("button", { name: /Parser:/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: /Parser/i })).not.toBeInTheDocument();
+  });
 });
