@@ -517,7 +517,15 @@ def create_app(
                 and candidate.is_file()
                 and static_dir.resolve() in candidate.parents
             ):
+                if candidate.name == "index.html":
+                    return FileResponse(
+                        candidate,
+                        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+                    )
                 return FileResponse(candidate)
-            return FileResponse(static_dir / "index.html")
+            return FileResponse(
+                static_dir / "index.html",
+                headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+            )
 
     return app
