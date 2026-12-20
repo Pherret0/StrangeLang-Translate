@@ -35,17 +35,19 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: false
 
       - name: Setup Python 3.13
         run: uv python install 3.13
@@ -107,7 +109,7 @@ jobs:
             -exec cp -v {} dist-artefacts/ \;
 
       - name: Upload platform installers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: translator-desktop-${{ matrix.platform_label }}
           path: dist-artefacts/*
@@ -118,10 +120,10 @@ jobs:
 
     steps:
       - name: Checkout repository (for KEYS.asc)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download all platform installers
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: all-artefacts
           merge-multiple: true
@@ -170,7 +172,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/') || inputs.tag_name != ''
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag_name || github.ref_name }}
           draft: ${{ github.event_name == 'workflow_dispatch' }}
