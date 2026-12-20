@@ -65,12 +65,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            build-essential \
+            file \
+            libxdo-dev \
+            libssl-dev \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev
+            libgtk-3-dev
 
       - name: Build Translator frontend
         working-directory: frontend
@@ -85,17 +88,22 @@ jobs:
 
       - name: Generate platform icons and build Tauri desktop bundle
         working-directory: desktop
+        shell: bash
         env:
           # Prevent linuxdeploy FUSE issues and strip failures on Ubuntu 24.04 AppImage builds
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
           # Optional Windows/macOS signing hooks (left unset for unsigned community builds;
           # SignPath OSS code signing can be integrated against these released artefacts)
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          _APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          _APPLE_ID: ${{ secrets.APPLE_ID }}
+          _APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          _APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          if [ -n "$_APPLE_SIGNING_IDENTITY" ]; then export APPLE_SIGNING_IDENTITY="$_APPLE_SIGNING_IDENTITY"; fi
+          if [ -n "$_APPLE_ID" ]; then export APPLE_ID="$_APPLE_ID"; fi
+          if [ -n "$_APPLE_PASSWORD" ]; then export APPLE_PASSWORD="$_APPLE_PASSWORD"; fi
+          if [ -n "$_APPLE_TEAM_ID" ]; then export APPLE_TEAM_ID="$_APPLE_TEAM_ID"; fi
           npm ci
           npx tauri icon src-tauri/icons/app-icon.png
           npx tauri build --bundles ${{ matrix.bundles }}
