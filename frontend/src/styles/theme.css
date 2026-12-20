@@ -109,7 +109,7 @@ body {
 .sl-main {
   flex: 1;
   width: 100%;
-  max-width: 1200px;
+  max-width: 1320px;
   margin: 0 auto;
   padding: 1.25rem 1.5rem 2.5rem;
   display: flex;
@@ -275,6 +275,8 @@ body {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  container-type: inline-size;
+  container-name: sl-workbench;
 }
 
 .sl-controls {
@@ -335,6 +337,16 @@ body {
 }
 
 @media (max-width: 820px) {
+  .sl-pane-source {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+}
+
+@container sl-workbench (max-width: 740px) {
+  .sl-panes {
+    grid-template-columns: 1fr;
+  }
   .sl-pane-source {
     border-right: none;
     border-bottom: 1px solid var(--border);

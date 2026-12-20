@@ -12,16 +12,25 @@ export interface TranslateWorkspaceProps {
   activePack: PackSummary | null;
   capabilities: TranslateCapabilities;
   apiClient: TranslateApiClient;
+  beforeToolbarSlot?: React.ReactNode;
   extraToolbarSlot?: React.ReactNode;
+  replaceOutputSlot?: (
+    result: TranslateResponse | null,
+    opts: { showIpa: boolean; isTranslating: boolean }
+  ) => React.ReactNode | null;
   extraOutputSlot?: (result: TranslateResponse | null) => React.ReactNode;
+  externalTrigger?: number;
 }
 
 export const TranslateWorkspace: React.FC<TranslateWorkspaceProps> = ({
   activePack,
   capabilities,
   apiClient,
+  beforeToolbarSlot,
   extraToolbarSlot,
-  extraOutputSlot
+  replaceOutputSlot,
+  extraOutputSlot,
+  externalTrigger
 }) => {
   const languageOptions = useMemo(() => {
     const langs = activePack?.languages ?? [];
@@ -48,6 +57,7 @@ export const TranslateWorkspace: React.FC<TranslateWorkspaceProps> = ({
   const [copyToast, setCopyToast] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const prevTriggerRef = useRef<number | undefined>(externalTrigger);
 
   // Sync valid language selections when active pack changes
   useEffect(() => {
@@ -149,6 +159,15 @@ export const TranslateWorkspace: React.FC<TranslateWorkspaceProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (externalTrigger !== undefined && externalTrigger !== prevTriggerRef.current) {
+      prevTriggerRef.current = externalTrigger;
+      if (activePack && inputText.trim() && targetLang && sourceLang !== targetLang) {
+        void runTranslate();
+      }
+    }
+  }, [externalTrigger, activePack, inputText, targetLang, sourceLang, runTranslate]);
+
   const handleUploadTxt = async (file: File | null) => {
     if (!file || !activePack || !targetLang) return;
     if (file.size > capabilities.max_file_upload_mb * 1024 * 1024) {
@@ -222,8 +241,11 @@ export const TranslateWorkspace: React.FC<TranslateWorkspaceProps> = ({
 
   if (!activePack) return null;
 
+  const customOutput = replaceOutputSlot?.(result, { showIpa, isTranslating }) ?? null;
+
   return (
     <section className="sl-workbench" onKeyDown={handleKeyDown} aria-label="Translate Workspace">
+      {beforeToolbarSlot}
       <div className="sl-controls">
         <div className="sl-lang-pair">
           <label htmlFor="sl-src-lang" style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
@@ -378,20 +400,26 @@ export const TranslateWorkspace: React.FC<TranslateWorkspaceProps> = ({
         </div>
 
         <div className="sl-pane">
-          <div className="sl-output-text" data-testid="translation-output">
-            {result?.status === "needs_disambiguation" && askBeforeTranslating
-              ? "Awaiting ambiguity selections..."
-              : result?.text || (
-                  <span style={{ color: "var(--text-faint)" }}>
-                    Translation output will appear here.
-                  </span>
-                )}
-          </div>
+          {customOutput !== null ? (
+            customOutput
+          ) : (
+            <>
+              <div className="sl-output-text" data-testid="translation-output">
+                {result?.status === "needs_disambiguation" && askBeforeTranslating
+                  ? "Awaiting ambiguity selections..."
+                  : result?.text || (
+                      <span style={{ color: "var(--text-faint)" }}>
+                        Translation output will appear here.
+                      </span>
+                    )}
+              </div>
 
-          {showIpa && result?.ipa && (
-            <div className="sl-ipa-box ipa-font" data-testid="ipa-output">
-              {result.ipa}
-            </div>
+              {showIpa && result?.ipa && (
+                <div className="sl-ipa-box ipa-font" data-testid="ipa-output">
+                  {result.ipa}
+                </div>
+              )}
+            </>
           )}
 
           {extraOutputSlot?.(result)}
