@@ -111,10 +111,18 @@ jobs:
       - name: Collect installers into staging directory
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p dist-artefacts
-          find desktop/src-tauri/target/release/bundle \
-            -type f \( -name "*.exe" -o -name "*.dmg" -o -name "*.deb" -o -name "*.AppImage" \) \
-            -exec cp -v {} dist-artefacts/ \;
+          BUNDLE_DIR="desktop/src-tauri/target/release/bundle"
+          for sub in nsis dmg deb appimage; do
+            if [ -d "$BUNDLE_DIR/$sub" ]; then
+              find "$BUNDLE_DIR/$sub" -maxdepth 1 -type f \
+                \( -name "StrangeLang*.exe" -o -name "StrangeLang*.dmg" -o -name "StrangeLang*.deb" -o -name "StrangeLang*.AppImage" \) \
+                -exec cp -v {} dist-artefacts/ \;
+            fi
+          done
+          ls -lh dist-artefacts
+          test -n "$(ls -A dist-artefacts)"
 
       - name: Upload platform installers
         uses: actions/upload-artifact@v7
