@@ -183,6 +183,41 @@ body {
   font-weight: 600;
 }
 
+.sl-row {
+  display: flex;
+  align-items: center;
+}
+
+.sl-card {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.st-code {
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 0.82rem;
+}
+
+.st-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.st-badge-accent {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .sl-select,
 .sl-input {
   background: var(--surface);
@@ -203,6 +238,7 @@ body {
   background: var(--surface-subtle);
   color: var(--text-muted);
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .sl-licence-pill.sharealike {
@@ -379,6 +415,7 @@ body {
   align-items: center;
   justify-content: center;
   padding: 1rem;
+  overflow: hidden;
   z-index: 50;
 }
 
@@ -388,7 +425,8 @@ body {
   border-radius: 12px;
   width: 100%;
   max-width: 680px;
-  max-height: 86vh;
+  max-height: 90vh;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   box-shadow: var(--shadow);
@@ -411,6 +449,7 @@ body {
 
 .sl-modal-body {
   padding: 1rem 1.1rem;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;

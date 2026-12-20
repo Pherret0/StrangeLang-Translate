@@ -464,9 +464,22 @@ export const App: React.FC = () => {
       />
 
       {openPathModalOpen && (
-        <div className="sl-modal-backdrop" role="dialog" aria-modal="true" aria-label="Open Local .slang Pack">
+        <div
+          className="sl-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Open Local .slang Pack"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setOpenPathModalOpen(false);
+          }}
+        >
           <div className="sl-modal" style={{ maxWidth: 480 }}>
-            <h3 style={{ marginTop: 0 }}>Open Local .slang File</h3>
+            <div className="sl-modal-header">
+              <h3 style={{ margin: 0, fontSize: "1rem" }}>Open Local .slang File</h3>
+              <button type="button" className="sl-btn" onClick={() => setOpenPathModalOpen(false)}>
+                Close
+              </button>
+            </div>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -474,19 +487,18 @@ export const App: React.FC = () => {
                 void openLocalPath(manualPackPath);
               }}
             >
-              <input
-                type="text"
-                className="sl-input"
-                style={{ width: "100%", marginBottom: "0.75rem" }}
-                value={manualPackPath}
-                onChange={(e) => setManualPackPath(e.target.value)}
-                placeholder="C:\path\to\language.slang"
-                autoFocus
-              />
-              <div className="sl-row" style={{ justifyContent: "flex-end", gap: "0.5rem" }}>
-                <button type="button" className="sl-btn" onClick={() => setOpenPathModalOpen(false)}>
-                  Cancel
-                </button>
+              <div className="sl-modal-body" style={{ gap: "0.75rem" }}>
+                <input
+                  type="text"
+                  className="sl-input"
+                  style={{ width: "100%" }}
+                  value={manualPackPath}
+                  onChange={(e) => setManualPackPath(e.target.value)}
+                  placeholder="C:\path\to\language.slang"
+                  autoFocus
+                />
+              </div>
+              <div className="sl-modal-footer" style={{ justifyContent: "flex-end" }}>
                 <button type="submit" className="sl-btn sl-btn-primary">
                   Open
                 </button>

@@ -355,6 +355,9 @@ describe("TranslatorWorkspace & Web App", () => {
     await user.click(parserBtn);
     const parserDialog = await screen.findByRole("dialog", { name: "English Grammar Parser" });
     expect(parserDialog).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Close" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Use Selected Parser" })).toBeInTheDocument();
 
     // Install Model button renders left of the download size pill
     const installBtn = screen.getByRole("button", { name: "Install Model" });
