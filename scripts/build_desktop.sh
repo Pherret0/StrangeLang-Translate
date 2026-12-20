@@ -2,9 +2,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-TRANSLATOR_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
-FRONTEND_DIR="$TRANSLATOR_ROOT/frontend"
-DESKTOP_DIR="$TRANSLATOR_ROOT/desktop"
+TRANSLATE_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+FRONTEND_DIR="$TRANSLATE_ROOT/frontend"
+DESKTOP_DIR="$TRANSLATE_ROOT/desktop"
 
 UNAME_S="$(uname -s)"
 case "$UNAME_S" in
@@ -20,7 +20,7 @@ case "$UNAME_S" in
     ;;
 esac
 
-echo "==> 1/3 Building Translator frontend..."
+echo "==> 1/3 Building Translate frontend..."
 pushd "$FRONTEND_DIR" >/dev/null
 if [ ! -d node_modules ]; then
   npm ci
@@ -30,16 +30,16 @@ popd >/dev/null
 
 echo "==> 2/3 Building relocatable Python 3.13 runtime (with en_core_web_md + permissive dicts)..."
 if command -v uv >/dev/null 2>&1; then
-  uv run --python 3.13 python "$SCRIPT_DIR/build_python_runtime.py"
+  uv run --no-project --python 3.13 python "$SCRIPT_DIR/build_python_runtime.py"
 else
-  REPO_PYTHON="$TRANSLATOR_ROOT/../.venv/bin/python"
+  REPO_PYTHON="$TRANSLATE_ROOT/../.venv/bin/python"
   if [ ! -x "$REPO_PYTHON" ]; then
     REPO_PYTHON="python3"
   fi
   "$REPO_PYTHON" "$SCRIPT_DIR/build_python_runtime.py"
 fi
 
-echo "==> 3/3 Generating icons and building StrangeLang Translator Tauri bundles ($BUNDLES)..."
+echo "==> 3/3 Generating icons and building StrangeLang Translate Tauri bundles ($BUNDLES)..."
 pushd "$DESKTOP_DIR" >/dev/null
 if [ ! -d node_modules ]; then
   npm ci

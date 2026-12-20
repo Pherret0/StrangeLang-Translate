@@ -49,7 +49,7 @@ RUN if [ "$INSTALL_TRF" = "true" ]; then \
 # Optionally pre-bake ONLY permissive offline dictionaries (Britfone MIT, CMUdict, WordNet 3.0).
 # ShareAlike CC BY-SA 4.0 Wiktionary/Kaikki data is NEVER baked into the container image.
 RUN if [ "$PREBAKE_DICTIONARIES" = "true" ]; then \
-        strangelang-translator prebake-dicts --cache-dir /var/cache/strangelang; \
+        strangelang-translate prebake-dicts --cache-dir /var/cache/strangelang; \
     fi
 
 COPY --from=frontend-builder /app/frontend/dist /app/static
@@ -63,4 +63,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"
 
-CMD ["strangelang-translator", "serve", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["strangelang-translate", "serve", "--host", "0.0.0.0", "--port", "8000"]

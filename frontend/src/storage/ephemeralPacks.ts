@@ -6,7 +6,7 @@ export interface CachedLocalPack {
   savedAt: number;
 }
 
-const DB_NAME = "strangelang_translator_packs";
+const DB_NAME = "strangelang_translate_packs";
 const STORE_NAME = "ephemeral_packs";
 const DB_VERSION = 1;
 

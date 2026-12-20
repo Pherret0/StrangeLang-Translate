@@ -1,0 +1,545 @@
+"""Ambiguity detection, linguistic information asymmetry detection, and interactive CLI tagger."""
+
+from __future__ import annotations
+
+import re
+from typing import Literal, Protocol
+
+from pydantic import BaseModel, Field
+
+from strangelang_translate.models.lexicon import UniversalPOS
+from strangelang_translate.models.morphosyntax import resolve_irregular_form
+from strangelang_translate.models.state import LanguageState
+from strangelang_translate.translation.ir import SentenceIR, TokenIR
+from strangelang_translate.translation.mwe import CALENDAR_NOUNS, PERSON_TITLES
+
+AmbiguityKind = Literal["lexical_homophone", "morphosyntactic_syncretism", "information_asymmetry"]
+
+_VOCATIVE_TITLES: set[str] = {
+    "sir",
+    "madam",
+    "madame",
+    "monsieur",
+    "lord",
+    "lady",
+    "captain",
+    "doctor",
+    "father",
+    "brother",
+    "sister",
+    "master",
+    "mistress",
+    "king",
+    "queen",
+    "prince",
+    "princess",
+    "miss",
+    "mr",
+    "mrs",
+}
+
+
+def language_marks_definiteness(state: LanguageState) -> tuple[bool, bool]:
+    """Return ``(marks_def, marks_ind)`` considering both analytic articles and noun affixes."""
+    markers = state.syntax.analytic_markers
+    marks_def = "Definiteness=Def" in markers
+    marks_ind = "Definiteness=Ind" in markers or "Definiteness=Ind|Number=Plur" in markers
+    for p in state.paradigms.values():
+        if p.pos != "NOUN":
+            continue
+        for aff in p.affixes:
+            d = aff.features.get("Definiteness")
+            if d == "Def":
+                marks_def = True
+            elif d == "Ind":
+                marks_ind = True
+    return marks_def, marks_ind
+
+
+def _target_marks_plural_indefinite(state: LanguageState) -> bool:
+    """Return True when the target language realises an explicit indefinite article/affix in the plural."""
+    if state.syntax.indefinite_article_in_plural:
+        return True
+    if "Definiteness=Ind|Number=Plur" in state.syntax.analytic_markers:
+        return True
+    for p in state.paradigms.values():
+        if p.pos != "NOUN":
+            continue
+        if any(
+            aff.features.get("Definiteness") == "Ind" and aff.features.get("Number") == "Plur"
+            for aff in p.affixes
+        ):
+            return True
+    return False
+
+
+def _is_non_article_noun_context(tok: TokenIR, children: list[TokenIR]) -> bool:
+    """Return True when a NOUN is in a compound, vocative, title, calendar, ordinal, or post-nominal numbered role."""
+    if tok.dep_rel in {"compound", "vocative", "intj", "npadvmod", "discourse"}:
+        return True
+    lemma_low = tok.concept_id.split("|", 1)[0].lower()
+    if lemma_low in CALENDAR_NOUNS or tok.features.get("NumType") == "Ord":
+        return True
+    if lemma_low in _VOCATIVE_TITLES and tok.dep_rel in {"appos", "root"}:
+        return True
+    if lemma_low in PERSON_TITLES and any(c.pos == "PROPN" and c.dep_rel == "appos" for c in children):
+        return True
+    if any(c.dep_rel == "compound" and c.pos == "PROPN" for c in children):
+        return True
+    if any(c.dep_rel == "nummod" and c.token_id > tok.token_id for c in children):
+        return True
+    return False
+
+
+class AmbiguityOption(BaseModel):
+    """One selectable candidate interpretation or obligatory feature tag."""
+
+    option_id: str
+    label: str
+    detail: str
+    confidence: float = 0.5
+    feature_patch: dict[str, str] = Field(default_factory=dict)
+    concept_override: str | None = None
+    lexeme_override: str | None = None
+    pos_override: UniversalPOS | None = None
+    mark_proper_noun: bool = False
+
+
+class AmbiguityPrompt(BaseModel):
+    """Structured prompt emitted whenever disambiguation or manual tagging is required."""
+
+    prompt_id: str
+    kind: AmbiguityKind
+    token_index: int
+    source_span: str
+    context_sentence: str
+    question: str
+    options: list[AmbiguityOption]
+    recommended_option_id: str
+
+
+def _possessor_is_analytic_preposition(poss_tok: TokenIR, target: LanguageState) -> bool:
+    """Return True if target will realise this possessor as an analytic post-nominal preposition."""
+    if target.syntax.adposition_order != "preposition":
+        return False
+    if "Role=Possessor" not in target.syntax.analytic_markers:
+        return False
+    if poss_tok.features.get("PossForm") == "Analytic":
+        return True
+    # Check whether target has synthetic Case=Gen paradigm affix for this POS
+    for p in target.paradigms.values():
+        if p.pos == poss_tok.pos and any(a.features.get("Case") == "Gen" for a in p.affixes):
+            return False
+    # Check whether resolved lexeme has an irregular Case=Gen form
+    cands = target.find_lexemes_by_concept(poss_tok.concept_id, pos=poss_tok.pos)
+    if not cands:
+        cands = target.find_lexemes_by_concept(poss_tok.concept_id)
+    if cands:
+        best = sorted(
+            cands,
+            key=lambda l: sum(
+                1 for k, v in l.inherent_features.items() if poss_tok.features.get(k) == v
+            ),
+            reverse=True,
+        )[0]
+        irreg = resolve_irregular_form(best, {**poss_tok.features, "Case": "Gen"})
+        if irreg is not None and "Case" in irreg[2]:
+            return False
+    return True
+
+
+class AsymmetryDetector:
+    """Detects obligatory grammatical distinctions missing between source IR and target grammar."""
+
+    @staticmethod
+    def detect_for_conlang(
+        ir: SentenceIR,
+        target: LanguageState,
+        manual_tags: dict[str, str] | None = None,
+        source_has_articles: bool = False,
+    ) -> list[AmbiguityPrompt]:
+        tags = manual_tags or {}
+        prompts: list[AmbiguityPrompt] = []
+
+        # Collect available 2nd-person and 1st-person plural pronoun/verb distinctions
+        pron_2_numbers: set[str] = set()
+        pron_1pl_clusivity: set[str] = set()
+        for lex in target.lexicon.values():
+            if lex.pos == "PRON":
+                if "you|PRON" in lex.concepts and "Number" in lex.inherent_features:
+                    pron_2_numbers.add(lex.inherent_features["Number"])
+                if "we|PRON" in lex.concepts and "Clusivity" in lex.inherent_features:
+                    pron_1pl_clusivity.add(lex.inherent_features["Clusivity"])
+
+        verb_dims: dict[str, set[str]] = {}
+        for p in target.paradigms.values():
+            if p.pos == "VERB":
+                for k, vals in p.required_dimensions().items():
+                    verb_dims.setdefault(k, set()).update(vals)
+                # Also check 2nd-person verb numbers specifically
+                for aff in p.affixes:
+                    if aff.features.get("Person") == "2" and "Number" in aff.features:
+                        pron_2_numbers.add(aff.features["Number"])
+                    if aff.features.get("Person") == "1" and "Clusivity" in aff.features:
+                        pron_1pl_clusivity.add(aff.features["Clusivity"])
+
+        for tok in ir.tokens:
+            # 1. English 'you' -> 2SG / 2DU / 2PL asymmetry
+            if tok.concept_id == "you|PRON" or (
+                tok.pos == "PRON"
+                and tok.features.get("Person") == "2"
+                and "Number" in tok.underspecified_features
+            ):
+                if len(pron_2_numbers) > 1 and "Number" in tok.underspecified_features:
+                    pid = f"tok_{tok.token_id}:asymmetry:Number"
+                    if pid not in tags:
+                        ordered = [n for n in ("Sing", "Dual", "Plur") if n in pron_2_numbers]
+                        labels = {
+                            "Sing": ("Number=Sing", "Singular 'you' (2SG, one addressee)"),
+                            "Dual": ("Number=Dual", "Dual 'you two' (2DU, two addressees)"),
+                            "Plur": ("Number=Plur", "Plural 'you all' (2PL, multiple addressees)"),
+                        }
+                        opts = [
+                            AmbiguityOption(
+                                option_id=labels[n][0],
+                                label=labels[n][1],
+                                detail=f"Target '{target.metadata.name}' obligatorily marks 2nd-person {n}.",
+                                confidence=0.55 if n == "Sing" else 0.45 / max(1, len(ordered) - 1),
+                                feature_patch={"Number": n},
+                            )
+                            for n in ordered
+                        ]
+                        prompts.append(
+                            AmbiguityPrompt(
+                                prompt_id=pid,
+                                kind="information_asymmetry",
+                                token_index=tok.token_id,
+                                source_span=tok.source_span or "you",
+                                context_sentence=ir.raw_text,
+                                question=f"'{target.metadata.name}' distinguishes 2nd-person number for '{tok.source_span or 'you'}'. Which number is intended?",
+                                options=opts,
+                                recommended_option_id=opts[0].option_id,
+                            )
+                        )
+
+            # 2. English 'we' -> Inclusive vs Exclusive asymmetry
+            if tok.concept_id == "we|PRON" and len(pron_1pl_clusivity) > 1 and "Clusivity" not in tok.features:
+                pid = f"tok_{tok.token_id}:asymmetry:Clusivity"
+                if pid not in tags:
+                    opts = [
+                        AmbiguityOption(
+                            option_id="Clusivity=Incl",
+                            label="Inclusive 'we' (1PL.INCL — includes listener)",
+                            detail=f"Target '{target.metadata.name}' distinguishes inclusive vs exclusive 'we'.",
+                            confidence=0.5,
+                            feature_patch={"Clusivity": "Incl"},
+                        ),
+                        AmbiguityOption(
+                            option_id="Clusivity=Excl",
+                            label="Exclusive 'we' (1PL.EXCL — excludes listener)",
+                            detail=f"Target '{target.metadata.name}' distinguishes inclusive vs exclusive 'we'.",
+                            confidence=0.5,
+                            feature_patch={"Clusivity": "Excl"},
+                        ),
+                    ]
+                    prompts.append(
+                        AmbiguityPrompt(
+                            prompt_id=pid,
+                            kind="information_asymmetry",
+                            token_index=tok.token_id,
+                            source_span=tok.source_span or "we",
+                            context_sentence=ir.raw_text,
+                            question=f"'{target.metadata.name}' distinguishes clusivity for '{tok.source_span or 'we'}'. Does 'we' include the listener?",
+                            options=opts,
+                            recommended_option_id="Clusivity=Incl",
+                        )
+                    )
+
+            # 3. Other obligatory categories configured on target syntax (e.g. Definiteness)
+            _marks_def, target_marks_ind = language_marks_definiteness(target)
+            target_marks_plur_ind = _target_marks_plural_indefinite(target)
+            for cat in target.syntax.obligatory_categories:
+                if cat == "Definiteness" and tok.pos == "NOUN" and "Definiteness" not in tok.features:
+                    children = ir.children_of(tok.token_id)
+                    if _is_non_article_noun_context(tok, children):
+                        continue
+                    has_det = any(c.dep_rel == "det" for c in children)
+                    poss_children = [c for c in children if c.dep_rel == "nmod:poss"]
+                    skip_for_poss = (
+                        bool(poss_children)
+                        and not target.syntax.possessive_cooccurs_with_article
+                        and not all(_possessor_is_analytic_preposition(p, target) for p in poss_children)
+                    )
+                    if has_det or skip_for_poss:
+                        continue
+                    needs_poss_article = (
+                        any(p.features.get("PossForm") != "Analytic" for p in poss_children)
+                        and not skip_for_poss
+                    )
+                    if source_has_articles and not needs_poss_article:
+                        continue
+                    pid = f"tok_{tok.token_id}:asymmetry:Definiteness"
+                    if pid not in tags:
+                        if tok.features.get("Number") == "Plur":
+                            if target_marks_plur_ind:
+                                ind_label = "Indefinite plural"
+                                ind_detail = f"Target '{target.metadata.name}' marks plural indefiniteness."
+                            else:
+                                ind_label = "Indefinite (bare plural / no article)"
+                                ind_detail = f"Target '{target.metadata.name}' leaves indefinite plurals unmarked."
+                        else:
+                            if target_marks_ind:
+                                ind_label = "Indefinite ('a/an')"
+                                ind_detail = f"Target '{target.metadata.name}' marks indefiniteness."
+                            else:
+                                ind_label = "Indefinite (unmarked / zero article)"
+                                ind_detail = f"Target '{target.metadata.name}' leaves indefinite nouns unmarked."
+
+                        opts = [
+                            AmbiguityOption(
+                                option_id="Definiteness=Def",
+                                label="Definite ('the')",
+                                detail=f"Target '{target.metadata.name}' marks definiteness.",
+                                confidence=0.55,
+                                feature_patch={"Definiteness": "Def"},
+                            ),
+                            AmbiguityOption(
+                                option_id="Definiteness=Ind",
+                                label=ind_label,
+                                detail=ind_detail,
+                                confidence=0.45,
+                                feature_patch={"Definiteness": "Ind"},
+                            ),
+                        ]
+                        if not source_has_articles:
+                            opts.append(
+                                AmbiguityOption(
+                                    option_id="Definiteness=Bare",
+                                    label="No article / Bare mass noun",
+                                    detail="Keep as noun without an article (e.g. mass or generic referent).",
+                                    confidence=0.0,
+                                    feature_patch={"Definiteness": "Bare"},
+                                )
+                            )
+                        opts.append(
+                            AmbiguityOption(
+                                option_id="POS=PROPN",
+                                label="Retag as Proper Noun (untranslated, no article)",
+                                detail="Correct a parser mistake: treat this word as a proper name and skip definiteness.",
+                                confidence=0.0,
+                                pos_override="PROPN",
+                                mark_proper_noun=True,
+                            )
+                        )
+                        prompts.append(
+                            AmbiguityPrompt(
+                                prompt_id=pid,
+                                kind="information_asymmetry",
+                                token_index=tok.token_id,
+                                source_span=tok.source_span or tok.concept_id,
+                                context_sentence=ir.raw_text,
+                                question=f"Select definiteness for '{tok.source_span or tok.concept_id}':",
+                                options=opts,
+                                recommended_option_id="Definiteness=Def",
+                            )
+                        )
+        return prompts
+
+    @staticmethod
+    def detect_for_english(
+        ir: SentenceIR,
+        source: LanguageState,
+        manual_tags: dict[str, str] | None = None,
+    ) -> list[AmbiguityPrompt]:
+        tags = manual_tags or {}
+        prompts: list[AmbiguityPrompt] = []
+
+        # 1. Pro-drop 3SG subject pronoun gender gap
+        root = ir.by_id(ir.root_id)
+        if root is not None:
+            has_subj = any(
+                t.head_id == root.token_id and t.dep_rel in {"nsubj", "nsubj:pass"}
+                for t in ir.tokens
+            )
+            if not has_subj and root.features.get("Person") == "3" and root.features.get("Number", "Sing") == "Sing":
+                pid = f"tok_{root.token_id}:asymmetry:SubjPronoun"
+                if pid not in tags:
+                    opts = [
+                        AmbiguityOption(
+                            option_id="concept=he|PRON",
+                            label="he (3SG.MASC)",
+                            detail="Omitted 3SG subject realised as 'he'.",
+                            confidence=0.35,
+                            concept_override="he|PRON",
+                        ),
+                        AmbiguityOption(
+                            option_id="concept=she|PRON",
+                            label="she (3SG.FEM)",
+                            detail="Omitted 3SG subject realised as 'she'.",
+                            confidence=0.35,
+                            concept_override="she|PRON",
+                        ),
+                        AmbiguityOption(
+                            option_id="concept=it|PRON",
+                            label="it (3SG.NEUT)",
+                            detail="Omitted 3SG subject realised as 'it'.",
+                            confidence=0.20,
+                            concept_override="it|PRON",
+                        ),
+                        AmbiguityOption(
+                            option_id="concept=they|PRON",
+                            label="they (singular neutral)",
+                            detail="Omitted 3SG subject realised as gender-neutral 'they'.",
+                            confidence=0.10,
+                            concept_override="they|PRON",
+                        ),
+                    ]
+                    prompts.append(
+                        AmbiguityPrompt(
+                            prompt_id=pid,
+                            kind="information_asymmetry",
+                            token_index=root.token_id,
+                            source_span=root.source_span or root.concept_id,
+                            context_sentence=ir.raw_text,
+                            question=f"'{source.metadata.name}' dropped the 3SG subject on '{root.source_span or root.concept_id}'. Which English subject pronoun should be used?",
+                            options=opts,
+                            recommended_option_id="concept=he|PRON",
+                        )
+                    )
+
+        # 2. Article-less source nouns lacking Definiteness for English realisation
+        source_has_articles = any(language_marks_definiteness(source))
+        if not source_has_articles:
+            for tok in ir.tokens:
+                if tok.pos == "NOUN" and tok.dep_rel in {"nsubj", "obj", "iobj", "obl"}:
+                    children = ir.children_of(tok.token_id)
+                    if _is_non_article_noun_context(tok, children):
+                        continue
+                    has_det = any(c.dep_rel == "det" for c in children)
+                    has_poss = any(c.dep_rel == "nmod:poss" for c in children)
+                    if has_det or has_poss:
+                        continue
+                    if "Definiteness" not in tok.features and tok.features.get("Number", "Sing") == "Sing":
+                        pid = f"tok_{tok.token_id}:asymmetry:Definiteness"
+                        if pid not in tags:
+                            opts = [
+                                AmbiguityOption(
+                                    option_id="Definiteness=Def",
+                                    label=f"Definite ('the {tok.concept_id.split('|')[0]}')",
+                                    detail="Specific / known referent in English.",
+                                    confidence=0.55,
+                                    feature_patch={"Definiteness": "Def"},
+                                ),
+                                AmbiguityOption(
+                                    option_id="Definiteness=Ind",
+                                    label=f"Indefinite ('a/an {tok.concept_id.split('|')[0]}')",
+                                    detail="Non-specific singular referent in English.",
+                                    confidence=0.35,
+                                    feature_patch={"Definiteness": "Ind"},
+                                ),
+                                AmbiguityOption(
+                                    option_id="Definiteness=Bare",
+                                    label=f"Bare / Mass ('{tok.concept_id.split('|')[0]}')",
+                                    detail="Mass or generic noun without article.",
+                                    confidence=0.10,
+                                    feature_patch={"Definiteness": "Bare"},
+                                ),
+                                AmbiguityOption(
+                                    option_id="POS=PROPN",
+                                    label="Retag as Proper Noun (untranslated, no article)",
+                                    detail="Correct a parser mistake: treat this word as a proper name without an article.",
+                                    confidence=0.0,
+                                    pos_override="PROPN",
+                                    mark_proper_noun=True,
+                                ),
+                            ]
+                            prompts.append(
+                                AmbiguityPrompt(
+                                    prompt_id=pid,
+                                    kind="information_asymmetry",
+                                    token_index=tok.token_id,
+                                    source_span=tok.source_span or tok.concept_id,
+                                    context_sentence=ir.raw_text,
+                                    question=f"'{source.metadata.name}' has no articles. How should '{tok.source_span or tok.concept_id}' be determined in English?",
+                                    options=opts,
+                                    recommended_option_id="Definiteness=Def",
+                                )
+                            )
+        return prompts
+
+
+def apply_manual_tags_to_ir(
+    ir: SentenceIR,
+    prompts: list[AmbiguityPrompt],
+    manual_tags: dict[str, str],
+    auto_fallback: bool = False,
+) -> tuple[SentenceIR, dict[str, str]]:
+    """Apply manual (or auto-recommended) tags onto a cloned SentenceIR."""
+    patched = ir.model_copy(deep=True)
+    applied: dict[str, str] = {}
+
+    for prompt in prompts:
+        chosen_id = manual_tags.get(prompt.prompt_id)
+        if chosen_id is None:
+            if not auto_fallback:
+                continue
+            chosen_id = prompt.recommended_option_id
+        applied[prompt.prompt_id] = chosen_id
+
+        option = next((o for o in prompt.options if o.option_id == chosen_id), None)
+        if option is None:
+            continue
+
+        if prompt.prompt_id.endswith(":asymmetry:SubjPronoun") and option.concept_override:
+            # Insert synthesised overt pronoun subject for English realisation
+            next_id = max((t.token_id for t in patched.tokens), default=0) + 1
+            gender_map = {
+                "he|PRON": {"Person": "3", "Number": "Sing", "Gender": "Masc"},
+                "she|PRON": {"Person": "3", "Number": "Sing", "Gender": "Fem"},
+                "it|PRON": {"Person": "3", "Number": "Sing", "Gender": "Neut"},
+                "they|PRON": {"Person": "3", "Number": "Plur"},
+            }
+            patched.tokens.append(
+                TokenIR(
+                    token_id=next_id,
+                    head_id=prompt.token_index,
+                    dep_rel="nsubj",
+                    concept_id=option.concept_override,
+                    pos="PRON",
+                    features=gender_map.get(option.concept_override, {"Person": "3", "Number": "Sing"}),
+                    source_span="",
+                )
+            )
+            continue
+
+        tok = patched.by_id(prompt.token_index)
+        if tok is None:
+            continue
+        for k, v in option.feature_patch.items():
+            tok.features[k] = v
+            if k in tok.underspecified_features:
+                tok.underspecified_features.remove(k)
+        if option.pos_override:
+            tok.pos = option.pos_override
+        if option.mark_proper_noun:
+            lit = tok.source_span or tok.concept_id.split("|", 1)[0]
+            tok.pos = "PROPN"
+            tok.proper_noun_literal = lit
+            tok.concept_id = f"{lit}|PROPN"
+            tok.features.pop("Definiteness", None)
+            tok.features.pop("Number", None)
+        if option.concept_override:
+            tok.concept_id = option.concept_override
+        if option.lexeme_override:
+            tok.forced_lexeme_id = option.lexeme_override
+
+    return patched, applied
+
+
+class DisambiguationTaggerProtocol(Protocol):
+    """Optional interactive tagger protocol supplied by frontends or CLI wrappers."""
+
+    def collect_tags(
+        self, prompts: list[AmbiguityPrompt], existing_tags: dict[str, str] | None = None
+    ) -> dict[str, str]:
+        """Collect manual selections for *prompts*, extending *existing_tags*."""

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import type { ParserInstallJob, ParserOption } from "../types/translator";
+import type { ParserInstallJob, ParserOption } from "../types/translate";
 
 export interface ParserModalProps {
   open: boolean;

@@ -1,21 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { TranslatorApiClient } from "./api/client";
+import { TranslateApiClient } from "./api/client";
 import { LicenceModal } from "./components/LicenceModal";
 import { OfflineDictionaryModal } from "./components/OfflineDictionaryModal";
 import { PackBar } from "./components/PackBar";
 import { ParserModal } from "./components/ParserModal";
-import { TranslatorWorkspace } from "./components/TranslatorWorkspace";
+import { TranslateWorkspace } from "./components/TranslateWorkspace";
 import { listLocalPackBlobs } from "./storage/ephemeralPacks";
 import type {
   OfflineDictionaryStatus,
   PackSummary,
   ParserOptionsResponse,
-  TranslatorCapabilities,
+  TranslateCapabilities,
   UpdateCheckResponse
-} from "./types/translator";
+} from "./types/translate";
 import { isTauriRuntime, openExternalUrl, pickOpenFile } from "./utils/nativeDialog";
 
-const DEFAULT_CAPABILITIES: TranslatorCapabilities = {
+const DEFAULT_CAPABILITIES: TranslateCapabilities = {
   allow_pack_upload: true,
   max_text_chars: 50000,
   max_file_upload_mb: 2,
@@ -79,7 +79,7 @@ function formatParserBadge(model?: string, backend?: string): string | null {
 
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<ThemeMode>(resolveInitialTheme);
-  const [capabilities, setCapabilities] = useState<TranslatorCapabilities>(DEFAULT_CAPABILITIES);
+  const [capabilities, setCapabilities] = useState<TranslateCapabilities>(DEFAULT_CAPABILITIES);
   const [packs, setPacks] = useState<PackSummary[]>([]);
   const [activePackId, setActivePackId] = useState<string>("");
   const [isUploading, setIsUploading] = useState(false);
@@ -95,7 +95,7 @@ export const App: React.FC = () => {
 
   const apiClient = useMemo(
     () =>
-      new TranslatorApiClient("", (oldPackId, newPack) => {
+      new TranslateApiClient("", (oldPackId, newPack) => {
         setPacks((prev) => prev.map((p) => (p.pack_id === oldPackId ? newPack : p)));
         setActivePackId((cur) => (cur === oldPackId ? newPack.pack_id : cur));
       }),
@@ -153,7 +153,7 @@ export const App: React.FC = () => {
         }
       } catch (err) {
         if (!cancelled) {
-          setBannerError(err instanceof Error ? err.message : "Could not load translator configuration.");
+          setBannerError(err instanceof Error ? err.message : "Could not load StrangeLang Translate configuration.");
         }
       }
     }
@@ -281,7 +281,7 @@ export const App: React.FC = () => {
     <div className="sl-shell">
       <header className="sl-header">
         <div className="sl-brand">
-          <h1>StrangeLang Translator</h1>
+          <h1>StrangeLang Translate</h1>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
           {capabilities.local_desktop_mode && (
@@ -393,7 +393,7 @@ export const App: React.FC = () => {
           onOpenLicence={() => setLicenceModalOpen(true)}
         />
 
-        <TranslatorWorkspace
+        <TranslateWorkspace
           activePack={activePack}
           capabilities={capabilities}
           apiClient={apiClient}

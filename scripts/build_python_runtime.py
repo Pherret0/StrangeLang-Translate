@@ -1,4 +1,4 @@
-"""Build a standalone, relocatable Python 3.13 + uv + pre-baked dictionary runtime for StrangeLang Translator Desktop."""
+"""Build a standalone, relocatable Python 3.13 + uv + pre-baked dictionary runtime for StrangeLang Translate Desktop."""
 
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ def _prune_bloat(site_packages: Path, python_dir: Path) -> None:
             shutil.rmtree(opt_dir, ignore_errors=True)
 
 
-def build_translator_runtime(translator_root: Path, output_dir: Path) -> None:
+def build_translate_runtime(translate_root: Path, output_dir: Path) -> None:
     uv_bin = _find_uv_binary()
     print(f"Using uv: {uv_bin}")
 
@@ -110,16 +110,16 @@ def build_translator_runtime(translator_root: Path, output_dir: Path) -> None:
             str(bundled_python),
             "--target",
             str(site_packages),
-            f"{translator_root}[web]",
+            f"{translate_root}[web]",
             _EN_CORE_WEB_MD_WHEEL,
         ],
         check=True,
     )
 
-    frontend_dist = translator_root / "frontend" / "dist"
+    frontend_dist = translate_root / "frontend" / "dist"
     if not (frontend_dist / "index.html").is_file():
         raise FileNotFoundError(
-            f"Built translator frontend missing at {frontend_dist}; run npm run build first."
+            f"Built translate frontend missing at {frontend_dist}; run npm run build first."
         )
     shutil.copytree(frontend_dist, output_dir / "frontend-dist")
 
@@ -131,7 +131,7 @@ def build_translator_runtime(translator_root: Path, output_dir: Path) -> None:
         [
             str(bundled_python),
             "-m",
-            "strangelang_translator.cli",
+            "strangelang_translate.cli",
             "prebake-dicts",
             "--cache-dir",
             str(dict_cache),
@@ -142,16 +142,16 @@ def build_translator_runtime(translator_root: Path, output_dir: Path) -> None:
 
     _prune_bloat(site_packages, python_dir)
     total_mb = sum(f.stat().st_size for f in output_dir.rglob("*") if f.is_file()) / (1024 * 1024)
-    print(f"Built Translator relocatable runtime at {output_dir} ({total_mb:.1f} MB unpacked)")
+    print(f"Built Translate relocatable runtime at {output_dir} ({total_mb:.1f} MB unpacked)")
 
 
 def main() -> int:
-    translator_root = Path(__file__).resolve().parents[1]
-    default_out = translator_root / "desktop" / "src-tauri" / "resources" / "python-runtime"
-    parser = argparse.ArgumentParser(description="Build relocatable Translator Python runtime.")
+    translate_root = Path(__file__).resolve().parents[1]
+    default_out = translate_root / "desktop" / "src-tauri" / "resources" / "python-runtime"
+    parser = argparse.ArgumentParser(description="Build relocatable Translate Python runtime.")
     parser.add_argument("--output-dir", type=Path, default=default_out)
     args = parser.parse_args()
-    build_translator_runtime(translator_root, args.output_dir.resolve())
+    build_translate_runtime(translate_root, args.output_dir.resolve())
     return 0
 
 

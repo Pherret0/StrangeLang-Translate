@@ -12,12 +12,12 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from strangelang_translator import cli as translator_cli
-from strangelang_translator.runtime import lexicon_cache
-from strangelang_translator.runtime.kaikki_index import KaikkiOfflineIndex, build_kaikki_sqlite_index
-from strangelang_translator.web.app import create_app
-from strangelang_translator.web.config import TranslatorWebConfig
-from strangelang_translator.web.rate_limit import KaikkiRateLimiter
+from strangelang_translate import cli as translator_cli
+from strangelang_translate.runtime import lexicon_cache
+from strangelang_translate.runtime.kaikki_index import KaikkiOfflineIndex, build_kaikki_sqlite_index
+from strangelang_translate.web.app import create_app
+from strangelang_translate.web.config import TranslateWebConfig
+from strangelang_translate.web.rate_limit import KaikkiRateLimiter
 
 _FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
@@ -73,7 +73,7 @@ def test_build_kaikki_sqlite_index_and_licence_gating(tmp_path: Path):
     shutil.copy2(_FIXTURES_DIR / "english_sa.slang", packs_dir / "sa.slang")
     shutil.copy2(_FIXTURES_DIR / "english_perm.slang", packs_dir / "perm.slang")
 
-    cfg = TranslatorWebConfig(
+    cfg = TranslateWebConfig(
         packs_dir=packs_dir,
         cache_dir=cache_dir,
         kaikki_offline_db=db_path,
@@ -169,7 +169,7 @@ def test_three_tier_rate_limiter_json_logs_notice_and_metrics_auth(tmp_path: Pat
     )
 
     api_limiter = KaikkiRateLimiter(session_limit=0, ip_limit=10, global_rps=10.0, logger=test_logger)
-    cfg = TranslatorWebConfig(
+    cfg = TranslateWebConfig(
         packs_dir=packs_dir,
         cache_dir=cache_dir,
         enable_live_kaikki=True,
@@ -202,7 +202,7 @@ def test_three_tier_rate_limiter_json_logs_notice_and_metrics_auth(tmp_path: Pat
     assert m_res.json()["rate_limiter"]["hits_by_tier"]["session"] >= 1
 
     # /api/metrics disabled (404) when ADMIN_METRICS_TOKEN unset
-    no_tok_client = TestClient(create_app(TranslatorWebConfig(packs_dir=packs_dir, cache_dir=cache_dir)))
+    no_tok_client = TestClient(create_app(TranslateWebConfig(packs_dir=packs_dir, cache_dir=cache_dir)))
     assert no_tok_client.get("/api/metrics").status_code == 404
 
 
@@ -314,7 +314,7 @@ def test_offline_kaikki_compound_lookup_and_stale_snapshot_alerts(tmp_path: Path
     finally:
         res_perm.close()
 
-    # 2. Stale-snapshot telemetry in Web Translator:
+    # 2. Stale-snapshot telemetry in StrangeLang Translate:
     #    live hit on 'neologism' triggers stale log + metrics hint; live 404 on 'zzzznonword' does NOT.
     packs_dir = tmp_path / "packs"
     packs_dir.mkdir()
@@ -343,7 +343,7 @@ def test_offline_kaikki_compound_lookup_and_stale_snapshot_alerts(tmp_path: Path
     test_logger.propagate = False
 
     api_limiter = KaikkiRateLimiter(logger=test_logger)
-    cfg = TranslatorWebConfig(
+    cfg = TranslateWebConfig(
         packs_dir=packs_dir,
         cache_dir=cache_dir,
         kaikki_offline_db=db_path,

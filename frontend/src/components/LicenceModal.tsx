@@ -1,5 +1,5 @@
 import React from "react";
-import type { PackSummary } from "../types/translator";
+import type { PackSummary } from "../types/translate";
 
 interface LicenceModalProps {
   pack: PackSummary | null;
@@ -50,7 +50,7 @@ export const LicenceModal: React.FC<LicenceModalProps> = ({ pack, isOpen, onClos
           )}
           <hr style={{ border: "none", borderTop: "1px solid var(--border)", width: "100%" }} />
           <p style={{ margin: 0, fontSize: "0.82rem", color: "var(--text-faint)" }}>
-            The StrangeLang Web Translator runtime is open-source software licensed under the BSD 3-Clause Licence.
+            The StrangeLang Translate runtime is open-source software licensed under the BSD 3-Clause Licence.
           </p>
         </div>
       </div>

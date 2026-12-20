@@ -13,7 +13,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from strangelang_translator.runtime.desktop_runtime import (
+from strangelang_translate.runtime.desktop_runtime import (
     DesktopSettings,
     KaikkiIndexManager,
     ParserInstallManager,
@@ -27,9 +27,9 @@ from strangelang_translator.runtime.desktop_runtime import (
     save_desktop_settings,
     validate_kaikki_sqlite_db,
 )
-from strangelang_translator.translation.parsers.onnx_trf import _PROVIDER_PRIORITY
-from strangelang_translator.web.app import create_app
-from strangelang_translator.web.config import TranslatorWebConfig
+from strangelang_translate.translation.parsers.onnx_trf import _PROVIDER_PRIORITY
+from strangelang_translate.web.app import create_app
+from strangelang_translate.web.config import TranslateWebConfig
 
 _FIXTURE_SLANG = Path(__file__).resolve().parent / "fixtures" / "kesh_family.slang"
 
@@ -175,7 +175,7 @@ def test_web_hosted_mode_disables_local_desktop_endpoints(
 ) -> None:
     monkeypatch.setenv("STRANGELANG_DATA_DIR", str(tmp_path / "data"))
     app = create_app(
-        TranslatorWebConfig(
+        TranslateWebConfig(
             packs_dir=tmp_path / "packs",
             static_dir=None,
             local_desktop_mode=False,
@@ -209,7 +209,7 @@ def test_local_desktop_mode_pack_persistence_dict_and_update_prefs(
 
     def _make_local_app():
         return create_app(
-            TranslatorWebConfig(
+            TranslateWebConfig(
                 packs_dir=tmp_path / "packs",
                 static_dir=None,
                 local_desktop_mode=True,
@@ -375,19 +375,19 @@ def test_local_desktop_defaults_to_trf_when_installed_and_hosted_stays_md(
     with (
         patch("spacy.util.is_package", side_effect=lambda name: name in {"en_core_web_trf", "en_core_web_md"}),
         patch(
-            "strangelang_translator.web.app.spacy_model_is_installed",
+            "strangelang_translate.web.app.spacy_model_is_installed",
             side_effect=lambda name: name in {"en_core_web_trf", "en_core_web_md"},
         ),
     ):
         local_app = create_app(
-            TranslatorWebConfig(
+            TranslateWebConfig(
                 packs_dir=tmp_path / "packs",
                 static_dir=None,
                 local_desktop_mode=True,
             )
         )
         hosted_app = create_app(
-            TranslatorWebConfig(
+            TranslateWebConfig(
                 packs_dir=tmp_path / "packs",
                 static_dir=None,
                 local_desktop_mode=False,
@@ -405,7 +405,7 @@ def test_local_parser_select_returns_400_on_load_value_error(
     monkeypatch.setenv("STRANGELANG_DATA_DIR", str(data_dir))
 
     app = create_app(
-        TranslatorWebConfig(
+        TranslateWebConfig(
             packs_dir=tmp_path / "packs",
             static_dir=None,
             local_desktop_mode=True,
@@ -416,11 +416,11 @@ def test_local_parser_select_returns_400_on_load_value_error(
 
     with (
         patch(
-            "strangelang_translator.web.app.spacy_model_is_installed",
+            "strangelang_translate.web.app.spacy_model_is_installed",
             return_value=True,
         ),
         patch(
-            "strangelang_translator.web.app.SpacyParserAdapter",
+            "strangelang_translate.web.app.SpacyParserAdapter",
             side_effect=ValueError("[E002] Can't find factory for 'curated_transformer'"),
         ),
     ):

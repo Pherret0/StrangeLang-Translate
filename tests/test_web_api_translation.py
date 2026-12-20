@@ -8,8 +8,8 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from strangelang_translator.web.app import create_app
-from strangelang_translator.web.config import TranslatorWebConfig
+from strangelang_translate.web.app import create_app
+from strangelang_translate.web.config import TranslateWebConfig
 
 _FIXTURE_SLANG = Path(__file__).resolve().parent / "fixtures" / "kesh_family.slang"
 
@@ -23,7 +23,7 @@ def test_web_api_translation_ipa_ambiguity_propn_and_file_upload(tmp_path: Path)
     packs_dir.mkdir()
     _build_family_slang(tmp_path, packs_dir / "kesh.slang")
 
-    cfg = TranslatorWebConfig(
+    cfg = TranslateWebConfig(
         packs_dir=packs_dir,
         cache_dir=tmp_path / "cache",
         enable_live_kaikki=False,

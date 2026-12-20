@@ -11,9 +11,9 @@ import type {
   ParserOptionsResponse,
   TranslateRequest,
   TranslateResponse,
-  TranslatorCapabilities,
+  TranslateCapabilities,
   UpdateCheckResponse
-} from "../types/translator";
+} from "../types/translate";
 
 export class ApiError extends Error {
   status: number;
@@ -43,7 +43,7 @@ async function parseError(res: Response): Promise<ApiError> {
   }
 }
 
-export class TranslatorApiClient {
+export class TranslateApiClient {
   private baseUrl: string;
   private onPackReattached?: (oldPackId: string, newPack: PackSummary) => void;
 
@@ -61,10 +61,10 @@ export class TranslatorApiClient {
     this.onPackReattached = handler;
   }
 
-  async getConfig(): Promise<TranslatorCapabilities> {
+  async getConfig(): Promise<TranslateCapabilities> {
     const res = await fetch(`${this.baseUrl}/api/config`, { credentials: "same-origin" });
     if (!res.ok) throw await parseError(res);
-    return (await res.json()) as TranslatorCapabilities;
+    return (await res.json()) as TranslateCapabilities;
   }
 
   async listPacks(): Promise<PackSummary[]> {

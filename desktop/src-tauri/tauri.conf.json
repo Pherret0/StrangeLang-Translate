@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "StrangeLang Translator",
+  "productName": "StrangeLang Translate",
   "version": "0.1.0",
-  "identifier": "com.strangelang.translator",
+  "identifier": "com.strangelang.translate",
   "build": {
     "frontendDist": "../ui"
   },
@@ -10,7 +10,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "StrangeLang Translator",
+        "title": "StrangeLang Translate",
         "width": 1160,
         "height": 820,
         "minWidth": 820,

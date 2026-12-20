@@ -1,14 +1,14 @@
-"""Standalone translator tests for English reverse-realisation hints on coined/compounded lexemes."""
+"""Standalone translate tests for English reverse-realisation hints on coined/compounded lexemes."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from strangelang_translator.models.lexicon import Lexeme
-from strangelang_translator.models.morphosyntax import AffixRule, MorphParadigm
-from strangelang_translator.models.state import LanguageMetadata, LanguageState
-from strangelang_translator.runtime.lexicon_cache import PronunciationResolver
-from strangelang_translator.translation.pipeline import TranslationService
+from strangelang_translate.models.lexicon import Lexeme
+from strangelang_translate.models.morphosyntax import AffixRule, MorphParadigm
+from strangelang_translate.models.state import LanguageMetadata, LanguageState
+from strangelang_translate.runtime.lexicon_cache import PronunciationResolver
+from strangelang_translate.translation.pipeline import TranslationService
 
 
 def _build_hint_state() -> LanguageState:

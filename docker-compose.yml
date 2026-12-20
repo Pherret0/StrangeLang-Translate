@@ -1,5 +1,5 @@
 services:
-  strangelang-translator:
+  strangelang-translate:
     build:
       context: .
       args:
@@ -23,7 +23,7 @@ services:
       KAIKKI_GLOBAL_RPS: "5.0"
       TRUST_PROXY_HEADERS: "false"
       # Optional: mount compacted full English Wiktionary SQLite index built via:
-      #   strangelang-translator build-kaikki-index --input data/raw-wiktextract-data.jsonl.gz --output data/kaikki_en.sqlite
+      #   strangelang-translate build-kaikki-index --input data/raw-wiktextract-data.jsonl.gz --output data/kaikki_en.sqlite
       KAIKKI_OFFLINE_DB: /data/kaikki_en.sqlite
       # Optional: enable token-protected GET /api/metrics
       # ADMIN_METRICS_TOKEN: replace-with-strong-random-token

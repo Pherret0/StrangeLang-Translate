@@ -15,7 +15,7 @@ foreach ($p in $ExtraPaths) {
     }
 }
 
-Write-Host "==> 1/3 Building Translator frontend..."
+Write-Host "==> 1/3 Building Translate frontend..."
 Push-Location $FrontendDir
 try {
     if (-not (Test-Path "node_modules")) { npm.cmd ci }
@@ -30,7 +30,7 @@ if (-not (Test-Path $PythonExe)) { $PythonExe = "python" }
 & $PythonExe (Join-Path $PSScriptRoot "build_python_runtime.py")
 if ($LASTEXITCODE -ne 0) { throw "Python runtime build failed ($LASTEXITCODE)." }
 
-Write-Host "==> 3/3 Generating icons and building StrangeLang Translator Tauri Windows NSIS installer..."
+Write-Host "==> 3/3 Generating icons and building StrangeLang Translate Tauri Windows NSIS installer..."
 Push-Location $DesktopDir
 try {
     if (-not (Test-Path "node_modules")) { npm.cmd ci }

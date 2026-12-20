@@ -1,10 +1,10 @@
 import React, { useRef, useState } from "react";
-import type { PackSummary, TranslatorCapabilities } from "../types/translator";
+import type { PackSummary, TranslateCapabilities } from "../types/translate";
 
 interface PackBarProps {
   packs: PackSummary[];
   activePack: PackSummary | null;
-  capabilities: TranslatorCapabilities;
+  capabilities: TranslateCapabilities;
   isUploading: boolean;
   onSelectPack: (packId: string) => void;
   onUploadFile: (file: File) => void;

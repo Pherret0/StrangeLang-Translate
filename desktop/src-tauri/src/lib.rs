@@ -207,8 +207,8 @@ fn find_static_dir(runtime_root: Option<&Path>) -> Option<PathBuf> {
         }
     }
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Some(translator_dir) = manifest_dir.parent().and_then(|p| p.parent()) {
-        let dist = translator_dir.join("frontend").join("dist");
+    if let Some(translate_dir) = manifest_dir.parent().and_then(|p| p.parent()) {
+        let dist = translate_dir.join("frontend").join("dist");
         if dist.join("index.html").is_file() {
             return Some(dist);
         }
@@ -276,7 +276,7 @@ pub fn run() {
             let mut cmd = Command::new(&python_exe);
             cmd.args([
                 "-m",
-                "strangelang_translator.cli",
+                "strangelang_translate.cli",
                 "serve",
                 "--host",
                 "127.0.0.1",
@@ -295,11 +295,7 @@ pub fn run() {
                 cmd.arg("--open-pack").arg(pack_path);
             }
             if let Some(rt) = runtime_root.as_deref() {
-                let sp = if cfg!(windows) {
-                    rt.join("site-packages")
-                } else {
-                    rt.join("site-packages")
-                };
+                let sp = rt.join("site-packages");
                 if sp.is_dir() {
                     cmd.env("PYTHONPATH", &sp);
                 }
@@ -376,7 +372,7 @@ pub fn run() {
                         if !navigated {
                             send_startup_error(
                                 &app_handle,
-                                "Local StrangeLang Translator backend exited before becoming ready.",
+                                "Local StrangeLang Translate backend exited before becoming ready.",
                             );
                         }
                     });
@@ -384,14 +380,14 @@ pub fn run() {
                 Err(exc) => {
                     send_startup_error(
                         &app_handle,
-                        &format!("Failed to launch Translator backend: {exc}"),
+                        &format!("Failed to launch StrangeLang Translate backend: {exc}"),
                     );
                 }
             }
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building StrangeLang Translator desktop application")
+        .expect("error while building StrangeLang Translate desktop application")
         .run(|app_handle, event| {
             if matches!(
                 event,

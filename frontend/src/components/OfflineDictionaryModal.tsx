@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import type { KaikkiBuildJob, OfflineDictionaryStatus } from "../types/translator";
+import type { KaikkiBuildJob, OfflineDictionaryStatus } from "../types/translate";
 import {
   isTauriRuntime,
   openExternalUrl,

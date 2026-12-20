@@ -1,6 +1,6 @@
-# StrangeLang Web Translator (`strangelang-translator`)
+# StrangeLang Translate (`strangelang-translate`)
 
-Standalone, read-only web translator and runtime for compiled `.slang` language packs, licensed under the **BSD 3-Clause Licence**.
+Standalone, read-only translation app and runtime for compiled `.slang` language packs, licensed under the **BSD 3-Clause Licence**.
 
 It supports:
 - Bidirectional **English ↔ Conlang** and **Conlang ↔ Conlang** translation of prose and `.txt` files.
@@ -17,7 +17,7 @@ It supports:
 Pre-built native installers for Windows, macOS, and Linux are published from tagged releases (`v*`) on GitHub Releases under the **BSD 3-Clause Licence**.
 
 ### Key Desktop Capabilities
-- **Local `.slang` File Integration:** Double-click any `.slang` file to open it directly in StrangeLang Translator (additional files forward cleanly to the already-running single window).
+- **Local `.slang` File Integration:** Double-click any `.slang` file to open it directly in StrangeLang Translate (additional files forward cleanly to the already-running single window).
 - **Offline-First Bundled Runtime:** Ships with a relocatable Python 3.13 + `uv` runtime, `en_core_web_md` (*Fast & Balanced*), and pre-baked permissive dictionaries (Britfone, CMUdict, WordNet 3.0) copied into your local user data directory on first launch:
   - Windows: `%LOCALAPPDATA%\StrangeLang\`
   - macOS: `~/Library/Application Support/StrangeLang/`
@@ -26,7 +26,7 @@ Pre-built native installers for Windows, macOS, and Linux are published from tag
 - **Offline Kaikki SQLite Manager:** Click **Offline Dictionary** in the top bar to mount an existing `kaikki_en.sqlite` database or build one locally from a `.jsonl` / `.jsonl.gz` dump with live progress.
 
 ### Privacy & Network Behaviour
-- **Zero telemetry or analytics:** StrangeLang Translator sends no usage tracking, crash dumps, or user prose anywhere. All translation runs locally on `127.0.0.1` inside the embedded desktop server.
+- **Zero telemetry or analytics:** StrangeLang Translate sends no usage tracking, crash dumps, or user prose anywhere. All translation runs locally on `127.0.0.1` inside the embedded desktop server.
 - **Web-hosted vs Local Desktop isolation:** Public web deployments (`local_desktop_mode=false`) leave `/api/local/*` and `/api/update-check` completely disabled (`404`) and keep parser configuration read-only.
 - **Outbound requests:** Outbound HTTPS requests occur only when:
   1. You translate uncached words in an `allow_sharealike` pack without a mounted `kaikki_en.sqlite` (`kaikki.org`),
@@ -49,20 +49,20 @@ OS-specific prerequisites:
 
 **Build on Windows (PowerShell):**
 ```powershell
-# From translator/
+# From translate/
 .\scripts\build_desktop.ps1
 ```
-Output NSIS installer: `translator/desktop/src-tauri/target/release/bundle/nsis/`.
+Output NSIS installer: `translate/desktop/src-tauri/target/release/bundle/nsis/`.
 
 **Build on macOS / Linux (Bash / Zsh):**
 ```bash
-# From translator/
+# From translate/
 chmod +x scripts/build_desktop.sh
 ./scripts/build_desktop.sh
 ```
 Output bundles:
-- **macOS:** `translator/desktop/src-tauri/target/release/bundle/dmg/`
-- **Linux:** `translator/desktop/src-tauri/target/release/bundle/deb/` and `.../bundle/appimage/`
+- **macOS:** `translate/desktop/src-tauri/target/release/bundle/dmg/`
+- **Linux:** `translate/desktop/src-tauri/target/release/bundle/deb/` and `.../bundle/appimage/`
 
 ### Verifying Release Checksums & GPG Signatures
 Each GitHub Release includes `SHA256SUMS.txt` and a detached signature `SHA256SUMS.txt.asc`, verified in CI against [`KEYS.asc`](./KEYS.asc) at the repository root:
@@ -81,7 +81,7 @@ sha256sum -c SHA256SUMS.txt
 # Windows (PowerShell)
 gpg --import .\KEYS.asc
 gpg --verify .\SHA256SUMS.txt.asc .\SHA256SUMS.txt
-Get-FileHash ".\StrangeLang Translator_0.1.0_x64-setup.exe" -Algorithm SHA256
+Get-FileHash ".\StrangeLang Translate_0.1.0_x64-setup.exe" -Algorithm SHA256
 ```
 
 ---
@@ -89,7 +89,7 @@ Get-FileHash ".\StrangeLang Translator_0.1.0_x64-setup.exe" -Algorithm SHA256
 ## Container Deployment
 
 ```bash
-cd translator
+cd translate
 mkdir -p packs   # Optional: drop .slang files here to serve them by default
 docker compose up --build -d
 ```
@@ -118,33 +118,33 @@ For public hosts that want 100% offline English coverage for `allow_sharealike` 
 - *(Why not `kaikki.org-dictionary-English.jsonl`?)* The per-language postprocessed bulk links at the bottom of `https://kaikki.org/dictionary/English/` are marked deprecated by Kaikki and slated for removal; if they are still present when you run this, they also work with `build-kaikki-index` and scan faster, though `raw-wiktextract-data.jsonl.gz` is the maintained upstream archive.
 - **Permanent upstream fallback (independent of `kaikki.org`):** If Kaikki dumps are ever unavailable, you can generate the exact same raw JSONL format yourself from Wikimedia's official English Wiktionary XML dump ([dumps.wikimedia.org/enwiktionary/](https://dumps.wikimedia.org/enwiktionary/)) using the open-source [`wiktextract`](https://github.com/tatuylonen/wiktextract) CLI (`wiktwords`).
 
-Place the downloaded file inside `translator/data/` (for example `translator/data/raw-wiktextract-data.jsonl.gz`).
+Place the downloaded file inside `translate/data/` (for example `translate/data/raw-wiktextract-data.jsonl.gz`).
 
 ### Step 2 — Compact It into `kaikki_en.sqlite`
 The builder writes atomically to a `.tmp` file first and swaps it into place on completion, so interrupted builds never leave a half-written database.
 
 **Option A — Using your local `.venv` or installed CLI:**
 ```powershell
-# Windows PowerShell (from translator/)
-..\.venv\Scripts\strangelang-translator.exe build-kaikki-index `
+# Windows PowerShell (from translate/)
+..\.venv\Scripts\strangelang-translate.exe build-kaikki-index `
   --input .\data\raw-wiktextract-data.jsonl.gz `
   --output .\data\kaikki_en.sqlite
 ```
 ```bash
 # Linux / macOS
-strangelang-translator build-kaikki-index \
+strangelang-translate build-kaikki-index \
   --input ./data/raw-wiktextract-data.jsonl.gz \
   --output ./data/kaikki_en.sqlite
 ```
 
 **Option B — Directly via Docker (handy on a VPS with no local Python environment):**
 ```bash
-cd translator
+cd translate
 mkdir -p data
 docker compose run --rm --user "$(id -u):$(id -g)" \
   -v ./data:/data \
-  strangelang-translator \
-  strangelang-translator build-kaikki-index \
+  strangelang-translate \
+  strangelang-translate build-kaikki-index \
   --input /data/raw-wiktextract-data.jsonl.gz \
   --output /data/kaikki_en.sqlite
 ```
@@ -152,7 +152,7 @@ docker compose run --rm --user "$(id -u):$(id -g)" \
 Once `data/kaikki_en.sqlite` is built, you can delete `raw-wiktextract-data.jsonl.gz` to reclaim disc space.
 
 ### Step 3 — Mount & Enable in Runtime Configuration
-**Docker Compose (`translator/docker-compose.yml`):**
+**Docker Compose (`translate/docker-compose.yml`):**
 Uncomment these two lines in [`docker-compose.yml`](./docker-compose.yml):
 1. Under `environment:`:
    ```yaml
@@ -169,7 +169,7 @@ docker compose up -d
 
 **Local Python CLI (`serve`):**
 ```bash
-strangelang-translator serve --host 127.0.0.1 --port 8000 --packs-dir ./packs --kaikki-offline-db ./data/kaikki_en.sqlite
+strangelang-translate serve --host 127.0.0.1 --port 8000 --packs-dir ./packs --kaikki-offline-db ./data/kaikki_en.sqlite
 ```
 
 ### Step 4 — Verify, Monitor Staleness & Refresh
@@ -177,10 +177,10 @@ strangelang-translator serve --host 127.0.0.1 --port 8000 --packs-dir ./packs --
 - **Automatic Stale-Snapshot Detection**: Whenever a word misses the mounted `kaikki_en.sqlite` index and resolves via live `kaikki.org`, the Web Translator logs a single-line JSON event (`"event": "kaikki_offline_stale_miss"`) to stdout and flags `"kaikki_offline.update_recommended": true` (with sample missed words) in `GET /api/metrics`. Genuine 404 misses do not trigger this alert.
 - To refresh Wiktionary coverage later, build a new index under a temporary path (e.g. `data/kaikki_en_new.sqlite`), replace `data/kaikki_en.sqlite`, and restart the container (`docker compose restart`).
 
-> **Note for Studio CLI users**: `strangelang translate` automatically detects `kaikki_en.sqlite` from `$KAIKKI_OFFLINE_DB`, `~/.strangelang/cache/kaikki_en.sqlite`, or `translator/data/kaikki_en.sqlite` for `allow_sharealike` projects/packs (override with `--kaikki-offline-db <path>` or bypass with `--no-kaikki-offline`), and notifies you if any words missed your local index and fell back to live `kaikki.org`.
+> **Note for Studio CLI users**: `strangelang translate` automatically detects `kaikki_en.sqlite` from `$KAIKKI_OFFLINE_DB`, `~/.strangelang/cache/kaikki_en.sqlite`, or `translate/data/kaikki_en.sqlite` for `allow_sharealike` projects/packs (override with `--kaikki-offline-db <path>` or bypass with `--no-kaikki-offline`), and notifies you if any words missed your local index and fell back to live `kaikki.org`.
 
 ### Licensing & Git Hygiene
-`kaikki_en.sqlite` is derived from English Wiktionary / Kaikki (**CC BY-SA 4.0** ShareAlike data). Keep it strictly as an external read-only host volume mounted at runtime—never bake it into the BSD-3-Clause container image (`Dockerfile`) and never commit `.jsonl`, `.jsonl.gz`, or `.sqlite` files into Git (`translator/.gitignore` ignores `data/`, `*.sqlite`, `*.jsonl`, and `*.jsonl.gz` by default).
+`kaikki_en.sqlite` is derived from English Wiktionary / Kaikki (**CC BY-SA 4.0** ShareAlike data). Keep it strictly as an external read-only host volume mounted at runtime—never bake it into the BSD-3-Clause container image (`Dockerfile`) and never commit `.jsonl`, `.jsonl.gz`, or `.sqlite` files into Git (`translate/.gitignore` ignores `data/`, `*.sqlite`, `*.jsonl`, and `*.jsonl.gz` by default).
 
 ---
 
@@ -212,11 +212,11 @@ strangelang-translator serve --host 127.0.0.1 --port 8000 --packs-dir ./packs --
 
 ```bash
 # 1. Build frontend bundle
-cd translator/frontend
+cd translate/frontend
 npm install
 npm run build
 
 # 2. Run API + SPA locally
 cd ..
-strangelang-translator serve --host 127.0.0.1 --port 8000 --packs-dir ./packs
+strangelang-translate serve --host 127.0.0.1 --port 8000 --packs-dir ./packs
 ```

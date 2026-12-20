@@ -1,9 +1,9 @@
-export { TranslatorApiClient, ApiError } from "./api/client";
+export { TranslateApiClient, ApiError } from "./api/client";
 export { AmbiguityDrawer } from "./components/AmbiguityDrawer";
 export { LicenceModal } from "./components/LicenceModal";
 export { PackBar } from "./components/PackBar";
-export { TranslatorWorkspace } from "./components/TranslatorWorkspace";
-export type { TranslatorWorkspaceProps } from "./components/TranslatorWorkspace";
+export { TranslateWorkspace } from "./components/TranslateWorkspace";
+export type { TranslateWorkspaceProps } from "./components/TranslateWorkspace";
 export type {
   AmbiguityOption,
   AmbiguityPrompt,
@@ -14,5 +14,5 @@ export type {
   PackSummary,
   TranslateRequest,
   TranslateResponse,
-  TranslatorCapabilities
-} from "./types/translator";
+  TranslateCapabilities
+} from "./types/translate";

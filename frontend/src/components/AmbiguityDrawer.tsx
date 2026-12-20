@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import type { AmbiguityPrompt } from "../types/translator";
+import type { AmbiguityPrompt } from "../types/translate";
 
 interface AmbiguityDrawerProps {
   prompts: AmbiguityPrompt[];

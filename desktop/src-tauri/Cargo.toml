@@ -1,12 +1,12 @@
 [package]
-name = "strangelang-translator-desktop"
+name = "strangelang-translate-desktop"
 version = "0.1.0"
-description = "Offline-capable StrangeLang Translator Desktop App (BSD-3-Clause)"
+description = "Offline-capable StrangeLang Translate Desktop App (BSD-3-Clause)"
 authors = ["Ellie Strange"]
 edition = "2021"
 
 [lib]
-name = "strangelang_translator_desktop_lib"
+name = "strangelang_translate_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

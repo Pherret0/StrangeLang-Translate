@@ -1,4 +1,4 @@
-name: StrangeLang Web Translator CI
+name: StrangeLang Translate CI
 
 on:
   push:

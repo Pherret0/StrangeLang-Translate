@@ -1,6 +1,6 @@
 # Third-Party Licences & Dataset Attributions
 
-`strangelang-translator` integrates permissive open-source software libraries and optional linguistic datasets. Each `.slang` pack loaded at runtime strictly governs which datasets may be consulted (`permissive_only` vs `allow_sharealike`).
+`strangelang-translate` integrates permissive open-source software libraries and optional linguistic datasets. Each `.slang` pack loaded at runtime strictly governs which datasets may be consulted (`permissive_only` vs `allow_sharealike`).
 
 ---
 
@@ -11,8 +11,8 @@
 | **Pydantic** (`pydantic`) | Runtime schema validation and JSON serialisation | MIT Licence |
 | **spaCy** (`spacy`) & **`en_core_web_sm`** | Local English Universal Dependencies parsing | MIT Licence |
 | **LemmInflect** (`lemminflect`) | English morphological inflection and irregular detection | MIT Licence |
-| **FastAPI** (`fastapi`), **Uvicorn** (`uvicorn`), **python-multipart** | Web translator HTTP API and ASGI server | MIT / BSD Licence |
-| **React**, **Vite**, **TypeScript** | Reusable web translator user interface | MIT / Apache-2.0 Licence |
+| **FastAPI** (`fastapi`), **Uvicorn** (`uvicorn`), **python-multipart** | StrangeLang Translate HTTP API and ASGI server | MIT / BSD Licence |
+| **React**, **Vite**, **TypeScript** | Reusable StrangeLang Translate user interface | MIT / Apache-2.0 Licence |
 | **Tauri v2**, `tauri-plugin-dialog`, `tauri-plugin-single-instance` | Native desktop application shell and OS file dialogs | MIT / Apache-2.0 Licence |
 | **uv** (`astral-sh/uv`) & standalone **CPython 3.13** (`python-build-standalone`) | Bundled relocatable Python runtime and on-demand parser installer | MIT / Apache-2.0 & PSF Licence |
 | **ONNX Runtime** (`onnxruntime`, `onnxruntime-directml`, `onnxruntime-gpu`) *(optional)* | Hardware-accelerated transformer parser execution | MIT Licence |

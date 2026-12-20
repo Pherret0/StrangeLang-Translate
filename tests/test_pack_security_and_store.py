@@ -9,9 +9,9 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from strangelang_translator.web.app import create_app
-from strangelang_translator.web.config import TranslatorWebConfig
-from strangelang_translator.web.pack_store import PackStore
+from strangelang_translate.web.app import create_app
+from strangelang_translate.web.config import TranslateWebConfig
+from strangelang_translate.web.pack_store import PackStore
 
 _FIXTURE_SLANG = Path(__file__).resolve().parent / "fixtures" / "kesh_family.slang"
 
@@ -31,7 +31,7 @@ def _make_zip_bytes(entries: dict[str, bytes]) -> bytes:
 def test_pack_upload_rejects_python_traversal_and_zip_bombs(tmp_path: Path):
     packs_dir = tmp_path / "packs"
     packs_dir.mkdir()
-    cfg = TranslatorWebConfig(
+    cfg = TranslateWebConfig(
         packs_dir=packs_dir,
         cache_dir=tmp_path / "cache",
         max_pack_upload_mb=2,
@@ -90,7 +90,7 @@ def test_pack_upload_rejects_python_traversal_and_zip_bombs(tmp_path: Path):
     assert r_chk.json()["detail"]["code"] == "invalid_pack"
 
     # 6. Upload disabled returns 403
-    cfg_ro = TranslatorWebConfig(packs_dir=packs_dir, cache_dir=tmp_path / "cache", allow_pack_upload=False)
+    cfg_ro = TranslateWebConfig(packs_dir=packs_dir, cache_dir=tmp_path / "cache", allow_pack_upload=False)
     ro_client = TestClient(create_app(cfg_ro))
     r_dis = ro_client.post(
         "/api/packs/upload",
@@ -104,7 +104,7 @@ def test_ephemeral_pack_ram_only_session_isolation_ttl_and_lru(tmp_path: Path):
     packs_dir = tmp_path / "packs"
     packs_dir.mkdir()
     cache_dir = tmp_path / "cache"
-    cfg = TranslatorWebConfig(
+    cfg = TranslateWebConfig(
         packs_dir=packs_dir,
         cache_dir=cache_dir,
         pack_idle_ttl_seconds=60,
