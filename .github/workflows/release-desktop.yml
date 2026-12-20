@@ -5,6 +5,12 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Optional release tag (e.g. v0.1.0); leave blank for a dry-run build without publishing a Release"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -73,11 +79,14 @@ jobs:
           npm run build
 
       - name: Build relocatable Python 3.13 runtime
-        run: uv run --python 3.13 python scripts/build_python_runtime.py
+        run: uv run --no-project --python 3.13 python scripts/build_python_runtime.py
 
       - name: Generate platform icons and build Tauri desktop bundle
         working-directory: desktop
         env:
+          # Prevent linuxdeploy FUSE issues and strip failures on Ubuntu 24.04 AppImage builds
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
           # Optional Windows/macOS signing hooks (left unset for unsigned community builds;
           # SignPath OSS code signing can be integrated against these released artefacts)
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -108,6 +117,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout repository (for KEYS.asc)
+        uses: actions/checkout@v4
+
       - name: Download all platform installers
         uses: actions/download-artifact@v4
         with:
@@ -120,24 +132,47 @@ jobs:
 
       - name: Optionally sign SHA256SUMS.txt with GPG
         working-directory: all-artefacts
+        shell: bash
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
-          if [ -n "$GPG_PRIVATE_KEY" ]; then
-            printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
-            if [ -n "$GPG_PASSPHRASE" ]; then
-              printf '%s' "$GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --armor --detach-sign SHA256SUMS.txt
-            else
-              gpg --batch --yes --armor --detach-sign SHA256SUMS.txt
-            fi
-          else
+          set -euo pipefail
+          if [ -z "$GPG_PRIVATE_KEY" ]; then
             echo "GPG_PRIVATE_KEY not configured; skipping detached signature."
+            exit 0
           fi
 
+          SIGN_HOME="$(mktemp -d)"
+          VERIFY_HOME="$(mktemp -d)"
+          KEY_FILE="$(mktemp)"
+          PASS_FILE="$(mktemp)"
+          cleanup() {
+            rm -rf "$SIGN_HOME" "$VERIFY_HOME" "$KEY_FILE" "$PASS_FILE"
+          }
+          trap cleanup EXIT
+
+          chmod 700 "$SIGN_HOME" "$VERIFY_HOME"
+          chmod 600 "$KEY_FILE" "$PASS_FILE"
+          printf '%s\n' "$GPG_PRIVATE_KEY" > "$KEY_FILE"
+
+          if [ -n "$GPG_PASSPHRASE" ]; then
+            printf '%s' "$GPG_PASSPHRASE" > "$PASS_FILE"
+            gpg --homedir "$SIGN_HOME" --batch --pinentry-mode loopback --passphrase-file "$PASS_FILE" --import "$KEY_FILE"
+            gpg --homedir "$SIGN_HOME" --batch --yes --pinentry-mode loopback --passphrase-file "$PASS_FILE" --armor --detach-sign SHA256SUMS.txt
+          else
+            gpg --homedir "$SIGN_HOME" --batch --pinentry-mode loopback --import "$KEY_FILE"
+            gpg --homedir "$SIGN_HOME" --batch --yes --pinentry-mode loopback --armor --detach-sign SHA256SUMS.txt
+          fi
+
+          gpg --homedir "$VERIFY_HOME" --batch --import ../KEYS.asc
+          gpg --homedir "$VERIFY_HOME" --batch --verify SHA256SUMS.txt.asc SHA256SUMS.txt
+
       - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || inputs.tag_name != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag_name || github.ref_name }}
           draft: ${{ github.event_name == 'workflow_dispatch' }}
           generate_release_notes: true
           files: all-artefacts/*
