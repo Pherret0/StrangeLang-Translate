@@ -67,6 +67,7 @@ class TranslateWebConfig(BaseModel):
     spacy_model_explicit: bool = False
     trf_backend: str = "auto"
     local_desktop_mode: bool = False
+    prewarm_parser: bool = False
     session_token: str | None = None
     initial_pack_paths: list[Path] = Field(default_factory=list)
     update_repo: str | None = "Pherret0/StrangeLang-Translate"

@@ -78,6 +78,12 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         cfg.session_token = str(args.token)
     if args.open_pack:
         cfg.initial_pack_paths.extend(Path(p) for p in args.open_pack)
+    cfg.prewarm_parser = os.environ.get("STRANGELANG_PREWARM_PARSER", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
 
     app = create_app(config=cfg)
     if args.print_ready_json or args.port == 0:

@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
 import secrets
+import threading
 import zipfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlencode
@@ -180,11 +183,36 @@ def create_app(
     kaikki_builder = KaikkiIndexManager()
     nvidia_gpu = detect_nvidia_gpu() if cfg.local_desktop_mode else {"detected": False}
 
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        if cfg.prewarm_parser:
+            def _warm_parser() -> None:
+                try:
+                    from strangelang_translate.translation.parsers.spacy_adapter import (
+                        _load_spacy_cached,
+                    )
+
+                    _load_spacy_cached(cfg.spacy_model, cfg.trf_backend)
+                except Exception as exc:
+                    logging.getLogger("strangelang_translate.web").info(
+                        "Background parser pre-warm skipped for '%s': %s",
+                        cfg.spacy_model,
+                        exc,
+                    )
+
+            threading.Thread(
+                target=_warm_parser,
+                name="sl_translate_parser_prewarm",
+                daemon=True,
+            ).start()
+        yield
+
     app = FastAPI(
         title="StrangeLang Translate",
         version=__version__,
         docs_url=None,
         redoc_url=None,
+        lifespan=_lifespan,
     )
     app.state.config = cfg
     app.state.pack_store = store

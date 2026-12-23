@@ -434,3 +434,44 @@ def test_local_parser_select_returns_400_on_load_value_error(
     assert body["detail"]["code"] == "parser_load_failed"
     assert "curated_transformer" in body["detail"]["message"]
     assert app.state.config.spacy_model == "en_core_web_md"
+
+
+def test_translate_parser_prewarm_runs_async_without_blocking_health(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    assert TranslateWebConfig().prewarm_parser is False
+
+    started = threading.Event()
+    release = threading.Event()
+    called_with: list[tuple[str, str]] = []
+
+    def _fake_load(model_name: str, trf_backend: str = "auto"):
+        called_with.append((model_name, trf_backend))
+        started.set()
+        release.wait(timeout=3.0)
+        return (None, "onnx_dml", threading.RLock())
+
+    monkeypatch.setattr(
+        "strangelang_translate.translation.parsers.spacy_adapter._load_spacy_cached",
+        _fake_load,
+    )
+
+    app = create_app(
+        TranslateWebConfig(
+            packs_dir=tmp_path / "packs",
+            static_dir=None,
+            spacy_model="en_core_web_trf",
+            trf_backend="auto",
+            prewarm_parser=True,
+        )
+    )
+    with TestClient(app) as client:
+        assert started.wait(timeout=2.0)
+        # /api/health returns immediately even while parser pre-warm thread is still blocked
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        release.set()
+
+    assert called_with == [("en_core_web_trf", "auto")]
