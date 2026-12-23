@@ -21,7 +21,8 @@ from strangelang_translate.runtime.domains import DomainResolver
 from strangelang_translate.runtime.lexicon_cache import PronunciationResolver
 from strangelang_translate.runtime.oov_eval import (
     ProbabilisticOOVRoute,
-    adapt_loan_phones,
+    adapt_loan_word,
+    apply_word_normalisation,
     deterministic_unit_float,
     evolve_oov_cells_forward,
     match_assimilated_proper_noun_paradigm,
@@ -1488,18 +1489,30 @@ class ConlangGenerator:
                 oov_inf_class = "default"
 
                 target_inv = target.phonology.vowels + target.phonology.consonants
+                loan_norm = target.phonology.loan_normalisation
+                keep_prosody_oov = target.phonology.prosody.system in {"tone", "pitch_drop"}
+                oov_prosody_accent: str | None = (
+                    target.phonology.prosody.default_accent
+                    if target.phonology.prosody.system == "pitch_accent"
+                    else None
+                )
                 if selected_route is not None:
-                    evolved_ipa = adapt_loan_phones(
+                    evolved_ipa, oov_prosody_accent = adapt_loan_word(
                         base_ipa,
                         target,
                         selected_route.adaptation_mode,
                         selected_route.adaptation_rules,
+                        apply_standing=loan_norm.apply_to_runtime_oov,
+                        accent_override=selected_route.loan_accent,
                     )
                     evolved_ipa = _apply_sound_chain_to_phones(
                         evolved_ipa, selected_route.post_borrow_oov_chain, target.phonology.stress_rule
                     )
                     if selected_route.adaptation_mode == "strict" and target_inv:
-                        evolved_ipa = [engine.closest_in_inventory(p, target_inv) for p in evolved_ipa]
+                        evolved_ipa = [
+                            engine.closest_in_inventory(p, target_inv, preserve_prosody=keep_prosody_oov)
+                            for p in evolved_ipa
+                        ]
                     oov_inf_class, _ = select_productive_class_for_new_word(
                         target, tok.pos, evolved_ipa, engine
                     )
@@ -1508,13 +1521,21 @@ class ConlangGenerator:
                     persist_register: LexicalRegister = selected_route.loan_register
                     loan_reg: LexicalRegister = selected_route.loan_register
                 elif manual_matched:
-                    evolved_ipa = _apply_sound_chain_to_phones(
-                        base_ipa,
-                        declarative_oov_chain if manual_apply_chain else None,
-                        target.phonology.stress_rule,
-                    )
-                    if target_inv:
-                        evolved_ipa = [engine.closest_in_inventory(p, target_inv) for p in evolved_ipa]
+                    if not manual_apply_chain and loan_norm.apply_to_runtime_oov and loan_norm.is_active():
+                        evolved_ipa, oov_prosody_accent = adapt_loan_word(
+                            base_ipa, target, "strict", apply_standing=True
+                        )
+                    else:
+                        evolved_ipa = _apply_sound_chain_to_phones(
+                            base_ipa,
+                            declarative_oov_chain if manual_apply_chain else None,
+                            target.phonology.stress_rule,
+                        )
+                        if target_inv:
+                            evolved_ipa = [
+                                engine.closest_in_inventory(p, target_inv, preserve_prosody=keep_prosody_oov)
+                                for p in evolved_ipa
+                            ]
                     oov_inf_class, _ = select_productive_class_for_new_word(
                         target, tok.pos, evolved_ipa, engine
                     )
@@ -1537,7 +1558,10 @@ class ConlangGenerator:
                                 ir_base, declarative_oov_chain, target.phonology.stress_rule
                             )
                             if target_inv:
-                                ir_ev = [engine.closest_in_inventory(p, target_inv) for p in ir_ev]
+                                ir_ev = [
+                                    engine.closest_in_inventory(p, target_inv, preserve_prosody=keep_prosody_oov)
+                                    for p in ir_ev
+                                ]
                             evolved_irreg_forms[fkey] = ir_ev
 
                     evolved_ipa, oov_forms, oov_bnds, oov_plens, oov_inf_class = evolve_oov_cells_forward(
@@ -1549,6 +1573,23 @@ class ConlangGenerator:
                         irregular_surfs_ipa=donor_irreg_forms,
                         engine=engine,
                     )
+                    is_modern_oov_loan = (
+                        pron_src != "donor_lexicon"
+                        and (target.metadata.source_language or "").lower() != "english"
+                    )
+                    if is_modern_oov_loan and loan_norm.apply_to_runtime_oov and loan_norm.is_active():
+                        evolved_ipa, oov_prosody_accent = apply_word_normalisation(
+                            evolved_ipa, target, loan_norm, is_loan=True, engine=engine
+                        )
+                        for fkey in list(oov_forms.keys()):
+                            oov_forms[fkey], _ = apply_word_normalisation(
+                                oov_forms[fkey],
+                                target,
+                                loan_norm,
+                                boundaries=oov_bnds.get(fkey),
+                                is_loan=True,
+                                engine=engine,
+                            )
                     persist_node_id = eff_donor_id
                     persist_ipa = list(base_ipa)
                     persist_register = "neutral"
@@ -1564,11 +1605,6 @@ class ConlangGenerator:
                 if use_oov_hist and "irreg_surfs" in locals():
                     for fkey, ir_surf in irreg_surfs.items():
                         hist_irreg_sp[fkey] = ir_surf
-                oov_prosody_accent = (
-                    target.phonology.prosody.default_accent
-                    if target.phonology.prosody.system == "pitch_accent"
-                    else None
-                )
                 lex = Lexeme(
                     lexeme_id=f"oov_{lemma}",
                     ipa=evolved_ipa,

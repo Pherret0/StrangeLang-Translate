@@ -292,6 +292,12 @@ ProsodySystem = Literal["stress", "pitch_accent", "pitch_drop", "tone"]
 IPAToneStyle = Literal["chao", "diacritics"]
 IPAAccentStyle = Literal["superscript", "accent_mark"]
 ProsodyOrthographyMarking = Literal["auto", "diacritics", "unmarked", "numbers", "custom"]
+NormalisationDownstep = Literal[
+    "inherit", "initial", "penultimate", "ultimate", "antepenultimate", "seam", "none"
+]
+NormalisationStress = Literal[
+    "inherit", "initial", "penultimate", "ultimate", "antepenultimate", "none"
+]
 CapitalisationPolicy = Literal[
     "sentence_and_proper",
     "all_nouns",
@@ -332,6 +338,27 @@ class ProsodyConfig(BaseModel):
             self.ipa_accent_style,
             self.orthography_marking,
             tuple(sorted(self.orthography_markers.items())),
+        )
+
+
+class WordNormalisationConfig(BaseModel):
+    """Standing language-level phonological and prosodic rules applied to loans or compounds."""
+
+    sound_rules: list[str] = Field(default_factory=list)
+    prosody_accent: str | None = None
+    downstep_position: NormalisationDownstep | None = None
+    default_tone: str | None = None
+    stress_override: NormalisationStress | None = None
+    strip_donor_prosody: bool = True
+    apply_to_runtime_oov: bool = True
+
+    def is_active(self) -> bool:
+        return bool(
+            self.sound_rules
+            or self.prosody_accent
+            or (self.downstep_position is not None and self.downstep_position != "inherit")
+            or self.default_tone
+            or (self.stress_override is not None and self.stress_override != "inherit")
         )
 
 
@@ -1315,6 +1342,8 @@ class PhonologyConfig(BaseModel):
     )
     stress_rule: StressRule = "penultimate"
     prosody: ProsodyConfig = Field(default_factory=ProsodyConfig)
+    loan_normalisation: WordNormalisationConfig = Field(default_factory=WordNormalisationConfig)
+    compound_normalisation: WordNormalisationConfig = Field(default_factory=WordNormalisationConfig)
     orthography_rules: list[OrthographyRule] = Field(default_factory=list)
     orthography_mode: OrthographyMode = "romanisation"
     orthography_style: OrthographyStyle = "readable"

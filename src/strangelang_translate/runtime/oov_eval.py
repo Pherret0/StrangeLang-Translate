@@ -21,7 +21,13 @@ from strangelang_translate.models.morphosyntax import (
     normalise_accent_effect,
     resolve_irregular_form,
 )
-from strangelang_translate.models.phonology import FeatureEngine, ProsodyConfig, get_feature_engine
+from strangelang_translate.models.phonology import (
+    TONE_TO_FEATURE,
+    FeatureEngine,
+    ProsodyConfig,
+    WordNormalisationConfig,
+    get_feature_engine,
+)
 from strangelang_translate.models.state import LanguageState
 from strangelang_translate.runtime.sound_eval import (
     SoundRuleAST,
@@ -62,17 +68,175 @@ class ProbabilisticOOVRoute(BaseModel):
     post_borrow_oov_chain: list[str] = Field(default_factory=list)
     protect_function_words: bool = True
     loan_register: LexicalRegister = "neutral"
+    loan_accent: str | None = None
 
 
-def adapt_loan_phones(
+def apply_word_normalisation_prosody(
+    phones: list[str],
+    state: LanguageState,
+    config: WordNormalisationConfig,
+    *,
+    boundaries: list[int] | None = None,
+    accent_override: str | None = None,
+    engine: FeatureEngine | None = None,
+) -> tuple[list[str], str | None]:
+    """Apply standing prosodic normalisation (default tone, downstep, stress, pitch accent)."""
+    eng = engine or get_feature_engine()
+    out = list(phones)
+
+    if config.default_tone and config.default_tone in TONE_TO_FEATURE:
+        t_feat = TONE_TO_FEATURE[config.default_tone]
+        out = [
+            eng.apply_features(p, {t_feat: True})
+            if eng.matches(p, {"syl": True}) and eng.extract_tone(p) is None
+            else p
+            for p in out
+        ]
+
+    if config.downstep_position is not None and config.downstep_position != "inherit":
+        cleaned = [
+            eng.apply_features(p, {"downstep": False})
+            if eng.split_phone(p)[1].get("downstep")
+            else p
+            for p in out
+        ]
+        pos_mode = config.downstep_position
+        if pos_mode != "none":
+            v_idxs = [i for i, p in enumerate(cleaned) if eng.matches(p, {"syl": True})]
+            target_v: int | None = None
+            if v_idxs:
+                if pos_mode == "initial":
+                    target_v = v_idxs[0]
+                elif pos_mode == "ultimate":
+                    target_v = v_idxs[-1]
+                elif pos_mode == "penultimate":
+                    target_v = v_idxs[-2] if len(v_idxs) >= 2 else None
+                elif pos_mode == "antepenultimate":
+                    target_v = v_idxs[-3] if len(v_idxs) >= 3 else v_idxs[0]
+                elif pos_mode == "seam":
+                    if boundaries:
+                        seam_edge = max(boundaries)
+                        after_seam = [vi for vi in v_idxs if vi >= seam_edge]
+                        target_v = (
+                            after_seam[0]
+                            if after_seam
+                            else (v_idxs[-2] if len(v_idxs) >= 2 else v_idxs[0])
+                        )
+                    else:
+                        target_v = v_idxs[-2] if len(v_idxs) >= 2 else v_idxs[0]
+            if target_v is not None:
+                cleaned[target_v] = eng.apply_features(cleaned[target_v], {"downstep": True})
+        out = cleaned
+
+    if config.stress_override is not None and config.stress_override != "inherit":
+        cleaned_s: list[str] = []
+        for p in out:
+            if p.startswith("\u02c8"):
+                base, flags, _ = eng.split_phone(p)
+                flags["stress"] = False
+                cleaned_s.append(eng.compose_phone(base, flags, ""))
+            else:
+                cleaned_s.append(p)
+        s_mode = config.stress_override
+        if s_mode != "none":
+            v_idxs = [i for i, p in enumerate(cleaned_s) if eng.matches(p, {"syl": True})]
+            target_s: int | None = None
+            if v_idxs:
+                if s_mode == "initial":
+                    target_s = v_idxs[0]
+                elif s_mode == "ultimate":
+                    target_s = v_idxs[-1]
+                elif s_mode == "penultimate":
+                    target_s = v_idxs[-2] if len(v_idxs) >= 2 else v_idxs[0]
+                elif s_mode == "antepenultimate":
+                    target_s = v_idxs[-3] if len(v_idxs) >= 3 else v_idxs[0]
+            if target_s is not None:
+                base, flags, _ = eng.split_phone(cleaned_s[target_s])
+                flags["stress"] = True
+                cleaned_s[target_s] = eng.compose_phone(base, flags, "\u02c8")
+        out = cleaned_s
+
+    if accent_override:
+        resolved_accent: str | None = accent_override
+    elif config.prosody_accent:
+        resolved_accent = config.prosody_accent
+    elif state.phonology.prosody.system == "pitch_accent":
+        resolved_accent = state.phonology.prosody.default_accent
+    else:
+        resolved_accent = None
+
+    return out, resolved_accent
+
+
+def apply_word_normalisation(
+    phones: list[str],
+    state: LanguageState,
+    config: WordNormalisationConfig,
+    *,
+    boundaries: list[int] | None = None,
+    accent_override: str | None = None,
+    is_loan: bool = False,
+    engine: FeatureEngine | None = None,
+) -> tuple[list[str], str | None]:
+    """Apply standing phonological (seam-aware) and prosodic normalisation to *phones*."""
+    eng = engine or get_feature_engine()
+    cur = [eng.strip_prosody(p) for p in phones] if (is_loan and config.strip_donor_prosody) else list(phones)
+    cur_bnds = list(boundaries or [])
+    for raw in config.sound_rules:
+        for ast_rule in parse_sound_rules(raw):
+            cur, cur_bnds, _ = apply_sound_rule_to_phones_with_boundaries(
+                cur,
+                ast_rule,
+                state.phonology.stress_rule,
+                eng,
+                morpheme_boundaries=cur_bnds,
+                phonotactics=state.phonology.phonotactics,
+            )
+    return apply_word_normalisation_prosody(
+        cur,
+        state,
+        config,
+        boundaries=cur_bnds,
+        accent_override=accent_override,
+        engine=eng,
+    )
+
+
+def adapt_loan_word(
     donor_ipa: list[str],
     state: LanguageState,
     adaptation_mode: str,
     adaptation_rules: list[str] | None = None,
-) -> list[str]:
-    """Adapt a borrowed IPA word into a recipient phonology according to baked rules."""
+    *,
+    apply_standing: bool = True,
+    accent_override: str | None = None,
+) -> tuple[list[str], str | None]:
+    """Adapt a borrowed IPA word through donor prosody stripping, standing/event rules, inventory fit, and prosody."""
     engine = get_feature_engine()
+    loan_norm = state.phonology.loan_normalisation
+    keep_target_prosody = (
+        state.phonology.prosody.system in {"tone", "pitch_drop"}
+        or state.phonology.stress_rule == "lexical"
+    )
     phones = list(donor_ipa)
+
+    # 1. Strip donor prosody when configured or when recipient lacks tone/downstep/lexical stress
+    if (apply_standing and loan_norm.strip_donor_prosody) or not keep_target_prosody:
+        phones = [engine.strip_prosody(p) for p in phones]
+
+    # 2. Apply standing loanword phonological rules
+    if apply_standing and loan_norm.sound_rules:
+        for raw in loan_norm.sound_rules:
+            for ast_rule in parse_sound_rules(raw):
+                phones = apply_sound_rule_to_phones(
+                    phones,
+                    ast_rule,
+                    state.phonology.stress_rule,
+                    engine,
+                    phonotactics=state.phonology.phonotactics,
+                )
+
+    # 3. Apply per-event adaptation rules
     if adaptation_rules:
         for raw in adaptation_rules:
             for ast_rule in parse_sound_rules(raw):
@@ -84,14 +248,53 @@ def adapt_loan_phones(
                     phonotactics=state.phonology.phonotactics,
                 )
 
+    # 4. Strict inventory + phonotactics repair
     if adaptation_mode == "strict":
         inv = state.phonology.vowels + state.phonology.consonants
         if inv:
-            phones = [engine.closest_in_inventory(p, inv) for p in phones]
+            phones = [
+                engine.closest_in_inventory(p, inv, preserve_prosody=keep_target_prosody)
+                for p in phones
+            ]
         if state.phonology.phonotactics.has_constraints():
             phones = state.phonology.phonotactics.repair_phones(
                 phones, state.phonology.vowels, engine
             )
+
+    # 5. Apply standing prosodic normalisation
+    if apply_standing:
+        return apply_word_normalisation_prosody(
+            phones,
+            state,
+            loan_norm,
+            accent_override=accent_override,
+            engine=engine,
+        )
+    if accent_override:
+        return phones, accent_override
+    if state.phonology.prosody.system == "pitch_accent":
+        return phones, state.phonology.prosody.default_accent
+    return phones, None
+
+
+def adapt_loan_phones(
+    donor_ipa: list[str],
+    state: LanguageState,
+    adaptation_mode: str,
+    adaptation_rules: list[str] | None = None,
+    *,
+    apply_standing: bool = True,
+    accent_override: str | None = None,
+) -> list[str]:
+    """Adapt a borrowed IPA word into a recipient phonology according to baked rules."""
+    phones, _ = adapt_loan_word(
+        donor_ipa,
+        state,
+        adaptation_mode,
+        adaptation_rules,
+        apply_standing=apply_standing,
+        accent_override=accent_override,
+    )
     return phones
 
 
