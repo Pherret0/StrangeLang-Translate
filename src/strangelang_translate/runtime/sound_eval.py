@@ -97,11 +97,68 @@ def _parse_pattern_element(tok: str) -> PatternElement:
     return PatternElement(kind="literal", literal=tok, repeat_star=repeat_star)
 
 
+def _parse_unbracketed_token(tok: str) -> list[PatternElement]:
+    if tok == "0":
+        return [PatternElement(kind="zero")]
+    elems: list[PatternElement] = []
+    i = 0
+    n = len(tok)
+    while i < n:
+        ch = tok[i]
+        if ch == "#":
+            elems.append(PatternElement(kind="boundary"))
+            i += 1
+        elif ch == "+":
+            elems.append(PatternElement(kind="morpheme_boundary"))
+            i += 1
+        elif ch in {"V", "C"}:
+            repeat_star = False
+            i += 1
+            if i < n and tok[i] == "*":
+                repeat_star = True
+                i += 1
+            elems.append(
+                PatternElement(
+                    kind="features",
+                    features={"syl": ch == "V"},
+                    repeat_star=repeat_star,
+                )
+            )
+        else:
+            j = i
+            while j < n and tok[j] not in {"#", "+", "V", "C", "*"}:
+                j += 1
+            chunk = tok[i:j]
+            i = j
+            repeat_star = False
+            if i < n and tok[i] == "*":
+                repeat_star = True
+                i += 1
+            if not chunk:
+                continue
+            segs = IPASegmenter.segment(chunk) or [chunk]
+            for seg_idx, seg in enumerate(segs):
+                elems.append(
+                    PatternElement(
+                        kind="literal",
+                        literal=seg,
+                        repeat_star=(repeat_star and seg_idx == len(segs) - 1),
+                    )
+                )
+    return elems
+
+
 def _parse_pattern_sequence(expr: str) -> tuple[PatternElement, ...]:
     expr = expr.strip()
     if not expr:
         return ()
-    return tuple(_parse_pattern_element(tok) for tok in _split_top_level_tokens(expr))
+    out: list[PatternElement] = []
+    for tok in _split_top_level_tokens(expr):
+        if tok.startswith("["):
+            out.append(_parse_pattern_element(tok))
+        else:
+            out.extend(_parse_unbracketed_token(tok))
+    return tuple(out)
 
 
 def _parse_replacement(expr: str) -> ReplacementSpec:

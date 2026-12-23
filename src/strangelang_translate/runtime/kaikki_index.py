@@ -54,11 +54,11 @@ class KaikkiOfflineIndex:
         try:
             parsed = json.loads(raw_ipa)
             if isinstance(parsed, list) and parsed:
-                return [str(p) for p in parsed]
+                return ["ɹ" if str(p) == "r" else str(p) for p in parsed]
         except json.JSONDecodeError:
             parts = raw_ipa.split()
             if parts:
-                return parts
+                return ["ɹ" if p == "r" else p for p in parts]
         return None
 
     def lookup_meta(self, word: str) -> dict[str, Any] | None:

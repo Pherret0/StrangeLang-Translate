@@ -114,10 +114,10 @@ def _english_fallback_g2p(lemma: str) -> list[str]:
     phones: list[str] = []
     i = 0
     while i < len(w):
-        # Preserve prevocalic /r/ in er/ar/or before vowels
+        # Preserve prevocalic /ɹ/ in er/ar/or before vowels
         if w[i : i + 2] in {"er", "ar", "or"} and i + 2 < len(w) and w[i + 2] in "aeiouy":
             phones.append("e" if w[i] == "e" else ("ɑː" if w[i] == "a" else "ɔː"))
-            phones.append("r")
+            phones.append("ɹ")
             i += 2
             continue
         matched = False
@@ -128,7 +128,7 @@ def _english_fallback_g2p(lemma: str) -> list[str]:
                 matched = True
                 break
         if not matched:
-            phones.append(w[i])
+            phones.append("ɹ" if w[i] == "r" else w[i])
             i += 1
     return phones or ["a"]
 
@@ -403,9 +403,19 @@ class ConlangGenerator:
                 verb_features["Number"] = subj.features["Number"]
             if "Clusivity" in subj.features:
                 verb_features["Clusivity"] = subj.features["Clusivity"]
-        verb_features.setdefault("Person", "3")
-        verb_features.setdefault("Number", "Sing")
-        verb_features.setdefault("Tense", "Pres")
+        is_bare_inf = (
+            subj is None
+            and root.features.get("VerbForm") == "Inf"
+            and root.features.get("Tense", "Pres") == "Pres"
+            and "Person" not in root.features
+            and "Number" not in root.features
+        )
+        if is_bare_inf:
+            verb_features.pop("Tense", None)
+        else:
+            verb_features.setdefault("Person", "3")
+            verb_features.setdefault("Number", "Sing")
+            verb_features.setdefault("Tense", "Pres")
 
         role_to_case = {
             "Recipient": "Dat",
@@ -775,24 +785,40 @@ class ConlangGenerator:
                 c_name = role_to_case.get(role, "Abl")
                 obl_phrases.extend(realize_np(t, c_name, role))
 
-        # Adverbs modifying verb
+        # Adverbs modifying verb (preserving nested advmod chains such as "over there")
+        def realize_adv(tok: TokenIR) -> list[tuple[str, str, RenderedTokenEvent]]:
+            visited_ids.add(tok.token_id)
+            children = [
+                c
+                for c in ir.children_of(tok.token_id)
+                if c.token_id not in visited_ids and c.dep_rel in {"advmod", "fixed", "flat"}
+            ]
+            pre_mods = [c for c in children if c.token_id < tok.token_id]
+            post_mods = [c for c in children if c.token_id >= tok.token_id]
+            items: list[tuple[str, str, RenderedTokenEvent]] = []
+            for m in sorted(pre_mods, key=lambda x: x.token_id):
+                items.extend(realize_adv(m))
+            items.append(
+                self._render_token(
+                    tok,
+                    {},
+                    target,
+                    oov_mode,
+                    donor_state,
+                    declarative_oov_chain,
+                    oov_borrowings,
+                    oov_records=oov_records,
+                    oov_cache=oov_cache,
+                )
+            )
+            for m in sorted(post_mods, key=lambda x: x.token_id):
+                items.extend(realize_adv(m))
+            return items
+
         adv_items: list[tuple[str, str, RenderedTokenEvent]] = []
         for t in ir.tokens:
-            if t.head_id == root.token_id and t.dep_rel == "advmod":
-                visited_ids.add(t.token_id)
-                adv_items.append(
-                    self._render_token(
-                        t,
-                        {},
-                        target,
-                        oov_mode,
-                        donor_state,
-                        declarative_oov_chain,
-                        oov_borrowings,
-                        oov_records=oov_records,
-                        oov_cache=oov_cache,
-                    )
-                )
+            if t.head_id == root.token_id and t.dep_rel == "advmod" and t.token_id not in visited_ids:
+                adv_items.extend(realize_adv(t))
 
         # Render Verb (handling calque_phrase overrides + modal/analytic tense + negation)
         modal_auxs = [
@@ -1197,6 +1223,22 @@ class ConlangGenerator:
             return None
         return self._rank_lexeme_candidates(cands, self._active_register)
 
+    def _resolve_propn_ipa(self, lit: str) -> str:
+        """Resolve real pronunciation IPA for an unregistered proper noun without leaking G2P warnings."""
+        words = [w for w in re.split(r"\s+", lit.strip()) if w]
+        if not words:
+            return lit.lower()
+        word_ipas: list[str] = []
+        resolver = self._active_pron_resolver
+        for w in words:
+            phones: list[str] | None = None
+            if resolver is not None:
+                phones, _ = resolver._resolve_candidate(w, pos="PROPN")
+            if not phones:
+                phones = _english_fallback_g2p(w)
+            word_ipas.append("".join(phones))
+        return " ".join(word_ipas)
+
     def _render_token(
         self,
         tok: TokenIR,
@@ -1214,6 +1256,7 @@ class ConlangGenerator:
             lex = self._resolve_lexeme(tok, features, target)
             if lex is None and tok.proper_noun_literal:
                 lit = tok.proper_noun_literal
+                propn_ipa = self._resolve_propn_ipa(lit)
                 if target.phonology.capitalisation in {"sentence_only", "none"}:
                     lit_out = lit.lower()
                 elif target.phonology.capitalise_after_prefix:
@@ -1256,7 +1299,7 @@ class ConlangGenerator:
                                 prefix_len=len(pref_surf),
                                 skip_prefix=target.phonology.capitalise_after_prefix,
                             )
-                        ipa_out = f"{''.join(prefs)}{lit.lower()}{''.join(sufs)}"
+                        ipa_out = f"{''.join(prefs)}{propn_ipa}{''.join(sufs)}"
                         return surf, ipa_out, RenderedTokenEvent(
                             surface=surf,
                             ipa=ipa_out,
@@ -1265,9 +1308,9 @@ class ConlangGenerator:
                             root_label=lit,
                             feature_tags=list(feat_tags),
                         )
-                return lit_out, lit.lower(), RenderedTokenEvent(
+                return lit_out, propn_ipa, RenderedTokenEvent(
                     surface=lit_out,
-                    ipa=lit.lower(),
+                    ipa=propn_ipa,
                     concept_id=tok.concept_id,
                     pos=tok.pos,
                     root_label=lit,
@@ -1301,7 +1344,7 @@ class ConlangGenerator:
                     return f"{num_str}{aff_surf}", f"{num_str}{aff_ipa}", RenderedTokenEvent(surface=f"{num_str}{aff_surf}", ipa=f"{num_str}{aff_ipa}", concept_id=tok.concept_id, pos="NUM", root_label=num_str, feature_tags=["ORD"])
 
             # Legacy pack fallback without a NUM paradigm: evolve the English ordinal suffix IPA
-            sfx_map = {"st": ["s", "t"], "nd": ["n", "d"], "rd": ["r", "d"], "th": ["θ"]}
+            sfx_map = {"st": ["s", "t"], "nd": ["n", "d"], "rd": ["ɹ", "d"], "th": ["θ"]}
             sfx_key = tok.features.get("SourceOrdSuffix", "th").lower()
             sfx_phones = list(sfx_map.get(sfx_key, ["θ"]))
             engine = get_feature_engine()

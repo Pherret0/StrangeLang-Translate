@@ -452,13 +452,16 @@ export const TranslateWorkspace: React.FC<TranslateWorkspaceProps> = ({
                 Download .txt
               </button>
               {showIpa && result?.ipa && (
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "0.25rem", cursor: "pointer" }}>
+                <label
+                  style={{ display: "inline-flex", alignItems: "center", gap: "0.25rem", cursor: "pointer" }}
+                  title="Append an IPA transcription section when downloading the translation as a .txt file"
+                >
                   <input
                     type="checkbox"
                     checked={includeIpaDownload}
                     onChange={(e) => setIncludeIpaDownload(e.target.checked)}
                   />
-                  Include IPA
+                  Include IPA in .txt download
                 </label>
               )}
               {copyToast && <span style={{ color: "var(--accent)" }}>{copyToast}</span>}

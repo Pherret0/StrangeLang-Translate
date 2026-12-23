@@ -179,7 +179,7 @@ _ARPA_CONSONANTS: dict[str, str] = {
     "N": "n",
     "NG": "ŋ",
     "P": "p",
-    "R": "r",
+    "R": "ɹ",
     "S": "s",
     "SH": "ʃ",
     "T": "t",
@@ -205,7 +205,7 @@ _BRITFONE_TOKEN_MAP: dict[str, list[str]] = {
     "eə": ["ɛ", "ə"],
     "ʊə": ["ʊ", "ə"],
     "ɐ": ["ʌ"],
-    "ɹ": ["r"],
+    "r": ["ɹ"],
     "ɡ": ["g"],
     "ɚ": ["ə"],
     "ɝ": ["ɜː"],
@@ -391,7 +391,7 @@ def _normalise_britfone_tokens(raw_tokens: list[str]) -> list[str]:
             flat_segs.extend(_BRITFONE_TOKEN_MAP[clean])
         else:
             for p in IPASegmenter.segment(clean):
-                flat_segs.append(p.replace("ɹ", "r").replace("ɡ", "g").replace("ɐ", "ʌ"))
+                flat_segs.append(p.replace("r", "ɹ").replace("ɡ", "g").replace("ɐ", "ʌ"))
 
     i = 0
     while i < len(flat_segs):
@@ -583,7 +583,7 @@ def arpabet_to_rp_ipa(arpabet_tokens: list[str]) -> list[str]:
 
         if base == "R":
             if next_tok and _is_vowel(next_tok):
-                out.append("r")
+                out.append("ɹ")
             i += 1
             continue
 
@@ -1159,14 +1159,14 @@ _DERIVATIONAL_PREFIXES: tuple[tuple[str, list[str]], ...] = (
     ("anti", ["æ", "n", "t", "i"]),
     ("semi", ["s", "e", "m", "i"]),
     ("fore", ["f", "ɔː"]),
-    ("pre", ["p", "r", "iː"]),
+    ("pre", ["p", "ɹ", "iː"]),
     ("dis", ["d", "ɪ", "s"]),
     ("mis", ["m", "ɪ", "s"]),
     ("non", ["n", "ɒ", "n"]),
     ("out", ["a", "w", "t"]),
     ("sub", ["s", "ʌ", "b"]),
     ("un", ["ʌ", "n"]),
-    ("re", ["r", "iː"]),
+    ("re", ["ɹ", "iː"]),
 )
 
 

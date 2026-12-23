@@ -106,6 +106,7 @@ describe("TranslateWorkspace & Web App", () => {
     // Toggle Show IPA -> fetches and shows IPA
     await user.click(screen.getByLabelText("Show IPA"));
     expect(await screen.findByTestId("ipa-output")).toHaveTextContent("/kano tana/");
+    expect(screen.getByLabelText("Include IPA in .txt download")).toBeInTheDocument();
     expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ include_ipa: true }));
 
     // Open Review Ambiguities drawer and re-tag Danglars as Proper Noun

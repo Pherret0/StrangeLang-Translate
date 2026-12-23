@@ -388,7 +388,10 @@ def evolve_oov_cells_forward(
         pos=pos,
         irregular_forms=dict(irregular_surfs_ipa or {}),
     )
-    donor_par = donor_state.get_paradigm(pos, "default") if donor_state is not None else None
+    donor_par = None
+    if donor_state is not None:
+        donor_cls, _ = select_productive_class_for_new_word(donor_state, pos, lemma_ipa, eng)
+        donor_par = donor_state.get_paradigm(pos, donor_cls) or donor_state.get_paradigm(pos, "default")
     if donor_par is not None and donor_par.affixes and pos != "NUM":
         materialise_lexeme_forms(tmp_lex, donor_par, overwrite=True)
 
