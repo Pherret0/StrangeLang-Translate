@@ -329,7 +329,7 @@ def _match_pattern_forward(
             )
         return []
     if elem.kind == "morpheme_boundary":
-        if pos in boundary_set:
+        if pos in boundary_set or pos == len(phones):
             return _match_pattern_forward(
                 phones, pos, pattern, pat_idx + 1, stressed_indices, engine, boundary_set
             )
@@ -378,7 +378,7 @@ def _match_pattern_backward(
             )
         return False
     if elem.kind == "morpheme_boundary":
-        if pos in boundary_set:
+        if pos in boundary_set or pos == 0:
             return _match_pattern_backward(
                 phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set
             )
