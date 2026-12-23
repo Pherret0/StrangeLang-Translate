@@ -34,6 +34,7 @@ from strangelang_translate.runtime.sound_eval import (
     apply_sound_rule_to_phones,
     parse_sound_rules,
 )
+from strangelang_translate.runtime.word_gen import synthesise_proto_root
 from strangelang_translate.translation.disambiguation import (
     AmbiguityPrompt,
     AsymmetryDetector,
@@ -311,7 +312,7 @@ class ConlangGenerator:
         self,
         ir: SentenceIR,
         target: LanguageState,
-        oov_mode: Literal["borrow", "flag"] = "borrow",
+        oov_mode: Literal["borrow", "flag", "synthesise"] = "borrow",
         donor_state: LanguageState | None = None,
         declarative_oov_chain: list[str] | None = None,
         manual_tags: dict[str, str] | None = None,
@@ -377,7 +378,7 @@ class ConlangGenerator:
         self,
         ir: SentenceIR,
         target: LanguageState,
-        oov_mode: Literal["borrow", "flag"],
+        oov_mode: Literal["borrow", "flag", "synthesise"],
         donor_state: LanguageState | None,
         declarative_oov_chain: list[str] | None,
         oov_cache: dict[str, Lexeme] | None = None,
@@ -944,7 +945,7 @@ class ConlangGenerator:
         root: TokenIR,
         verb_features: dict[str, str],
         target: LanguageState,
-        oov_mode: Literal["borrow", "flag"],
+        oov_mode: Literal["borrow", "flag", "synthesise"],
         donor_state: LanguageState | None,
         declarative_oov_chain: list[str] | None,
         oov_borrowings: list[str],
@@ -1252,7 +1253,7 @@ class ConlangGenerator:
         tok: TokenIR,
         features: dict[str, str],
         target: LanguageState,
-        oov_mode: Literal["borrow", "flag"],
+        oov_mode: Literal["borrow", "flag", "synthesise"],
         donor_state: LanguageState | None,
         declarative_oov_chain: list[str] | None,
         oov_borrowings: list[str],
@@ -1464,6 +1465,7 @@ class ConlangGenerator:
 
                 base_ipa: list[str] | None = None
                 pron_src = "donor_lexicon"
+                synth_accent: str | None = None
                 if eff_donor is not None:
                     d_cands = eff_donor.find_lexemes_by_concept(tok.concept_id, pos=tok.pos)
                     if not d_cands:
@@ -1471,15 +1473,27 @@ class ConlangGenerator:
                     if d_cands:
                         base_ipa = list(d_cands[0].ipa)
                 if base_ipa is None:
-                    span_clean = (tok.source_span or "").strip().lower()
-                    fb_forms = (
-                        [span_clean]
-                        if span_clean and span_clean != lemma.lower() and " " not in span_clean
-                        else None
-                    )
-                    base_ipa, pron_src, _ = _resolve_word_ipa(
-                        lemma, eff_donor, pos_tag=tok.pos, fallback_forms=fb_forms
-                    )
+                    if oov_mode == "synthesise" and selected_route is None and not manual_matched:
+                        synth_src = eff_donor if eff_donor is not None else target
+                        base_ipa, synth_accent, _ = synthesise_proto_root(
+                            tok.concept_id,
+                            tok.pos,
+                            synth_src.phonology,
+                            lexicon=synth_src.lexicon,
+                            syntax=synth_src.syntax,
+                            engine=engine,
+                        )
+                        pron_src = "synthesised_proto"
+                    else:
+                        span_clean = (tok.source_span or "").strip().lower()
+                        fb_forms = (
+                            [span_clean]
+                            if span_clean and span_clean != lemma.lower() and " " not in span_clean
+                            else None
+                        )
+                        base_ipa, pron_src, _ = _resolve_word_ipa(
+                            lemma, eff_donor, pos_tag=tok.pos, fallback_forms=fb_forms
+                        )
 
                 donor_irreg_forms: dict[str, list[str]] = {}
                 evolved_irreg_forms: dict[str, list[str]] = {}
@@ -1573,8 +1587,10 @@ class ConlangGenerator:
                         irregular_surfs_ipa=donor_irreg_forms,
                         engine=engine,
                     )
+                    if synth_accent and target.phonology.prosody.system == "pitch_accent":
+                        oov_prosody_accent = synth_accent
                     is_modern_oov_loan = (
-                        pron_src != "donor_lexicon"
+                        pron_src not in {"donor_lexicon", "synthesised_proto"}
                         and (target.metadata.source_language or "").lower() != "english"
                     )
                     if is_modern_oov_loan and loan_norm.apply_to_runtime_oov and loan_norm.is_active():

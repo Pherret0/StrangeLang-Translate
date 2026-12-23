@@ -19,8 +19,9 @@ from strangelang_translate.runtime.oov_eval import ProbabilisticOOVRoute
 from strangelang_translate.translation.analyser import ReverseIndex
 from strangelang_translate.translation.pipeline import TranslationService
 
+OOVMode = Literal["borrow", "flag", "synthesise"]
 DatasetLicencePolicy = Literal["allow_sharealike", "permissive_only"]
-DEFAULT_MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+DEFAULT_MAX_UNCOMPRESSED_BYTES = 512 * 1024 * 1024
 
 
 class SecurityError(RuntimeError):
@@ -34,7 +35,7 @@ class SlangManifest(BaseModel):
     family_name: str
     root_node_id: str
     languages: list[str] = Field(default_factory=list)
-    oov_policies: dict[str, tuple[Literal["borrow", "flag"], str]] = Field(default_factory=dict)
+    oov_policies: dict[str, tuple[OOVMode, str]] = Field(default_factory=dict)
     oov_domain_donors: dict[str, dict[str, str]] = Field(default_factory=dict)
     oov_probabilistic_routes: dict[str, list[ProbabilisticOOVRoute]] = Field(default_factory=dict)
     external_donors: list[str] = Field(default_factory=list)

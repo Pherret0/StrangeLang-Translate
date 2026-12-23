@@ -1333,6 +1333,23 @@ def get_feature_engine() -> FeatureEngine:
     return _ENGINE
 
 
+class WordGenConfig(BaseModel):
+    """Deterministic phonological word-generation settings for proto & runtime OOV synthesis."""
+
+    seed: int = 42
+    root_id: str = "proto"
+    require_onset: bool = False
+    allow_hiatus: bool = False
+    vowel_harmony: Literal["none", "front_back", "rounding"] = "none"
+    min_syllables: int = 1
+    max_syllables: int = 3
+    phoneme_weights: dict[str, float] = Field(default_factory=dict)
+    morph_type: Literal["isolating", "agglutinative", "fusional"] = "agglutinative"
+    compound_synthesis: Literal["auto", "suggest_only", "off"] = "auto"
+    sound_symbolism: bool = True
+    kinship_universals: bool = True
+
+
 class PhonologyConfig(BaseModel):
     """Phonological inventory, stress rule, phonotactics, and adaptive orthography mapping."""
 
@@ -1351,6 +1368,7 @@ class PhonologyConfig(BaseModel):
     capitalise_pronouns: PronounCapitalisation = "none"
     capitalise_after_prefix: bool = False
     phonotactics: PhonotacticsProfile = Field(default_factory=PhonotacticsProfile)
+    word_gen: WordGenConfig | None = None
     orthography_adopted_at: str | None = None
 
     _resolved_ortho_cache: tuple[Any, Any] | None = PrivateAttr(default=None)

@@ -89,7 +89,7 @@ class TranslationService:
         languages: dict[str, LanguageState],
         reverse_indexes: dict[str, ReverseIndex] | None = None,
         declarative_oov_chains: dict[str, list[str]] | None = None,
-        oov_policies: dict[str, tuple[Literal["borrow", "flag"], str]] | None = None,
+        oov_policies: dict[str, tuple[Literal["borrow", "flag", "synthesise"], str]] | None = None,
         oov_domain_donors: dict[str, dict[str, str]] | None = None,
         oov_probabilistic_routes: dict[str, list[ProbabilisticOOVRoute]] | None = None,
         extra_donors: dict[str, LanguageState] | None = None,
