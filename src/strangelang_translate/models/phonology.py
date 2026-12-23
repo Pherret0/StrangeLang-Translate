@@ -25,6 +25,77 @@ _MODIFIER_CHARS = {
     "\u0325": "devoiced",     # combining ring below
 }
 _STRESS_MARKS = {"\u02c8": "primary", "\u02cc": "secondary"}  # ˈ and ˌ
+_DOWNSTEP_CHAR = "\ua71c"  # ꜜ
+_CHAO_CHARS = frozenset("\u02e5\u02e6\u02e7\u02e8\u02e9")  # ˥ ˦ ˧ ˨ ˩
+_SUPERSCRIPT_ACCENT_DIGITS: dict[str, str] = {
+    "0": "⁰",
+    "1": "¹",
+    "2": "²",
+    "3": "³",
+    "4": "⁴",
+    "5": "⁵",
+    "6": "⁶",
+    "7": "⁷",
+    "8": "⁸",
+    "9": "⁹",
+}
+_SUPERSCRIPT_CHARS = frozenset(_SUPERSCRIPT_ACCENT_DIGITS.values())
+
+CANONICAL_TONES: tuple[str, ...] = ("H", "M", "L", "LH", "HL", "LHL", "HLH")
+TONE_TO_CHAO: dict[str, str] = {
+    "H": "˥",
+    "M": "˧",
+    "L": "˩",
+    "LH": "˧˥",
+    "HL": "˥˩",
+    "LHL": "˨˩˦",
+    "HLH": "˧˥˧",
+}
+CHAO_TO_TONE: dict[str, str] = {
+    "˥": "H",
+    "˦": "H",
+    "˧": "M",
+    "˨": "L",
+    "˩": "L",
+    "˧˥": "LH",
+    "˨˦": "LH",
+    "˩˥": "LH",
+    "˩˧": "LH",
+    "˥˩": "HL",
+    "˥˧": "HL",
+    "˦˨": "HL",
+    "˧˩": "HL",
+    "˨˩˦": "LHL",
+    "˧˩˥": "LHL",
+    "˧˥˧": "HLH",
+    "˨˦˨": "HLH",
+}
+_CHAO_SEQ_ORDER: tuple[str, ...] = tuple(sorted(CHAO_TO_TONE.keys(), key=len, reverse=True))
+TONE_TO_DIACRITIC: dict[str, str] = {
+    "H": "\u0301",    # acute
+    "M": "\u0304",    # macron
+    "L": "\u0300",    # grave
+    "LH": "\u030c",   # caron
+    "HL": "\u0302",   # circumflex
+    "LHL": "\u0306",  # breve
+    "HLH": "\u0307",  # dot above
+}
+DIACRITIC_TO_TONE: dict[str, str] = {v: k for k, v in TONE_TO_DIACRITIC.items()}
+_TONE_DIACRITIC_CHARS = frozenset(DIACRITIC_TO_TONE.keys())
+_TOP_PROSODY_CONFLICTS = frozenset({"\u0301", "\u0300", "\u0302", "\u0304", "\u030c"})
+TONE_TO_FEATURE: dict[str, str] = {
+    "H": "high_tone",
+    "M": "mid_tone",
+    "L": "low_tone",
+    "LH": "rising_tone",
+    "HL": "falling_tone",
+    "LHL": "dipping_tone",
+    "HLH": "peaking_tone",
+}
+FEATURE_TO_TONE: dict[str, str] = {v: k for k, v in TONE_TO_FEATURE.items()}
+_TONE_FEATURE_KEYS: frozenset[str] = frozenset(TONE_TO_FEATURE.values())
+_ACCENT_DIACRITIC_ORDER: tuple[str, ...] = ("\u0301", "\u0300", "\u0302", "\u030c")
+_LATIN_VOWEL_BASES = frozenset("aeiouyæøœAEIOUYÆØŒ")
 
 _FEATURE_ALIASES: dict[str, str] = {
     "syl": "syl",
@@ -97,6 +168,38 @@ _FEATURE_ALIASES: dict[str, str] = {
     "tap": "tap",
     "stress": "stress",
     "stressed": "stress",
+    "tone": "tone",
+    "tonal": "tone",
+    "high_tone": "high_tone",
+    "h_tone": "high_tone",
+    "tone_h": "high_tone",
+    "htone": "high_tone",
+    "mid_tone": "mid_tone",
+    "m_tone": "mid_tone",
+    "tone_m": "mid_tone",
+    "mtone": "mid_tone",
+    "low_tone": "low_tone",
+    "l_tone": "low_tone",
+    "tone_l": "low_tone",
+    "ltone": "low_tone",
+    "rising_tone": "rising_tone",
+    "rising": "rising_tone",
+    "lh_tone": "rising_tone",
+    "tone_lh": "rising_tone",
+    "falling_tone": "falling_tone",
+    "falling": "falling_tone",
+    "hl_tone": "falling_tone",
+    "tone_hl": "falling_tone",
+    "dipping_tone": "dipping_tone",
+    "dipping": "dipping_tone",
+    "lhl_tone": "dipping_tone",
+    "tone_lhl": "dipping_tone",
+    "peaking_tone": "peaking_tone",
+    "peaking": "peaking_tone",
+    "hlh_tone": "peaking_tone",
+    "tone_hlh": "peaking_tone",
+    "downstep": "downstep",
+    "pitch_drop": "downstep",
     "onset": "onset",
     "coda": "coda",
     "nucleus": "nucleus",
@@ -176,6 +279,19 @@ _DEFAULT_ORTHO_TO_IPA: list[tuple[str, str]] = [
 
 OrthographyMode = Literal["romanisation", "latin_script"]
 OrthographyStyle = Literal["readable", "diacritic_compact", "ascii_only"]
+StressRule = Literal[
+    "initial",
+    "penultimate",
+    "ultimate",
+    "antepenultimate",
+    "weight_sensitive",
+    "lexical",
+    "none",
+]
+ProsodySystem = Literal["stress", "pitch_accent", "pitch_drop", "tone"]
+IPAToneStyle = Literal["chao", "diacritics"]
+IPAAccentStyle = Literal["superscript", "accent_mark"]
+ProsodyOrthographyMarking = Literal["auto", "diacritics", "unmarked", "numbers", "custom"]
 CapitalisationPolicy = Literal[
     "sentence_and_proper",
     "all_nouns",
@@ -184,6 +300,39 @@ CapitalisationPolicy = Literal[
     "none",
 ]
 PronounCapitalisation = Literal["none", "formal", "first_person", "both"]
+
+
+class ProsodyConfig(BaseModel):
+    """Language-level prosody configuration covering stress, pitch accent, downstep, and tone."""
+
+    system: ProsodySystem = "stress"
+    tones: list[str] = Field(default_factory=list)
+    accent_classes: list[str] = Field(default_factory=lambda: ["1", "2"])
+    default_accent: str = "1"
+    affix_accent_interaction: bool = True
+    ipa_tone_style: IPAToneStyle = "chao"
+    ipa_accent_style: IPAAccentStyle = "superscript"
+    orthography_marking: ProsodyOrthographyMarking = "auto"
+    orthography_markers: dict[str, str] = Field(default_factory=dict)
+
+    def effective_orthography_marking(self) -> Literal["unmarked", "diacritics", "numbers", "custom"]:
+        """Resolve ``'auto'`` to the default marking policy for the active prosodic system."""
+        if self.orthography_marking == "auto":
+            return "unmarked" if self.system == "stress" else "diacritics"
+        return self.orthography_marking
+
+    def cache_key(self) -> tuple[Any, ...]:
+        return (
+            self.system,
+            tuple(self.tones),
+            tuple(self.accent_classes),
+            self.default_accent,
+            self.affix_accent_interaction,
+            self.ipa_tone_style,
+            self.ipa_accent_style,
+            self.orthography_marking,
+            tuple(sorted(self.orthography_markers.items())),
+        )
 
 
 class OrthographyRule(BaseModel):
@@ -658,6 +807,9 @@ class IPASegmenter:
                 pending_stress = ch
                 i += 1
                 continue
+            if ch in _SUPERSCRIPT_CHARS:
+                i += 1
+                continue
             if ch in {".", " ", "|"}:
                 i += 1
                 continue
@@ -668,9 +820,12 @@ class IPASegmenter:
             while i < n and norm[i] in _TIE_BARS and i + 1 < n:
                 token += norm[i] + norm[i + 1]
                 i += 2
-            # Consume trailing modifiers/combining marks
+            # Consume trailing modifiers/combining marks/Chao tone letters/downstep
             while i < n and (
-                norm[i] in _MODIFIER_CHARS or unicodedata.combining(norm[i]) > 0
+                norm[i] in _MODIFIER_CHARS
+                or norm[i] in _CHAO_CHARS
+                or norm[i] == _DOWNSTEP_CHAR
+                or unicodedata.combining(norm[i]) > 0
             ):
                 token += norm[i]
                 i += 1
@@ -685,14 +840,34 @@ def _load_ipa_table() -> dict[str, dict[str, bool | int]]:
     return data["segments"]
 
 
+@lru_cache(maxsize=1)
+def _load_vowel_bases() -> frozenset[str]:
+    table = _load_ipa_table()
+    bases = {seg for seg, data in table.items() if bool(data.get("syl"))}
+    bases.update(("a", "e", "i", "o", "u", "y"))
+    return frozenset(bases)
+
+
 class FeatureEngine:
     """SPE/Hayes distinctive-feature matcher and mutator for IPA phones."""
 
     def __init__(self) -> None:
         self._table = _load_ipa_table()
-        self._all_feature_keys = {
-            k for seg in self._table.values() for k in seg if k != "rank"
-        } | {"long", "nasalised", "palatalised", "labialised", "ejective", "stress", "devoiced"}
+        self._all_feature_keys = (
+            {k for seg in self._table.values() for k in seg if k != "rank"}
+            | {
+                "long",
+                "nasalised",
+                "palatalised",
+                "labialised",
+                "ejective",
+                "stress",
+                "devoiced",
+                "tone",
+                "downstep",
+            }
+            | set(_TONE_FEATURE_KEYS)
+        )
 
     @staticmethod
     def normalise_feature_name(name: str) -> str:
@@ -704,10 +879,12 @@ class FeatureEngine:
         """Decompose a phone token into (base_segment, suprasegmental_flags, stress_prefix)."""
         stress = ""
         rest = phone
+        while rest and rest[0] in _SUPERSCRIPT_CHARS:
+            rest = rest[1:]
         if rest and rest[0] in _STRESS_MARKS:
             stress = rest[0]
             rest = rest[1:]
-        # Decompose precomposed Unicode (e.g. NFC 'ã') so combining nasal/devoicing marks are stripped
+        # Decompose precomposed Unicode (e.g. NFC 'ã', 'á') so combining marks are inspected
         rest = unicodedata.normalize("NFD", rest)
         flags: dict[str, bool] = {
             "stress": stress == "\u02c8",
@@ -717,15 +894,137 @@ class FeatureEngine:
             "labialised": False,
             "ejective": False,
             "devoiced": False,
+            "tone": False,
+            "high_tone": False,
+            "mid_tone": False,
+            "low_tone": False,
+            "rising_tone": False,
+            "falling_tone": False,
+            "dipping_tone": False,
+            "peaking_tone": False,
+            "downstep": False,
         }
         base_chars: list[str] = []
+        chao_chars: list[str] = []
+        tone_diacs: list[str] = []
         for ch in rest:
             if ch in _MODIFIER_CHARS:
                 flags[_MODIFIER_CHARS[ch]] = True
+            elif ch == _DOWNSTEP_CHAR:
+                flags["downstep"] = True
+            elif ch in _CHAO_CHARS:
+                chao_chars.append(ch)
+            elif ch in _TONE_DIACRITIC_CHARS:
+                tone_diacs.append(ch)
             else:
                 base_chars.append(ch)
-        base = unicodedata.normalize("NFC", "".join(base_chars))
+        base_no_tone = unicodedata.normalize("NFC", "".join(base_chars))
+        detected_tone: str | None = None
+        if chao_chars:
+            chao_str = "".join(chao_chars)
+            for pat in _CHAO_SEQ_ORDER:
+                if chao_str == pat or chao_str.endswith(pat):
+                    detected_tone = CHAO_TO_TONE[pat]
+                    break
+            if detected_tone is None and chao_chars[-1] in CHAO_TO_TONE:
+                detected_tone = CHAO_TO_TONE[chao_chars[-1]]
+            # Preserve any non-tone diacritic that happened to appear on a consonant with Chao marks
+            if tone_diacs:
+                base = unicodedata.normalize("NFC", "".join(base_chars) + "".join(tone_diacs))
+            else:
+                base = base_no_tone
+        elif tone_diacs and base_no_tone.rstrip("\u02b0") in _load_vowel_bases():
+            for td in reversed(tone_diacs):
+                cand = DIACRITIC_TO_TONE.get(td)
+                if cand is not None:
+                    detected_tone = cand
+                    break
+            base = base_no_tone
+        elif tone_diacs:
+            # Combining mark on a consonant (e.g. č, ś, ń) belongs to the segmental base
+            raw_non_mod = [
+                ch
+                for ch in rest
+                if ch not in _MODIFIER_CHARS and ch != _DOWNSTEP_CHAR and ch not in _CHAO_CHARS
+            ]
+            base = unicodedata.normalize("NFC", "".join(raw_non_mod))
+        else:
+            base = base_no_tone
+
+        if detected_tone is not None:
+            flags["tone"] = True
+            flags[TONE_TO_FEATURE[detected_tone]] = True
         return base, flags, stress
+
+    @staticmethod
+    def extract_tone(phone: str) -> str | None:
+        """Return canonical tone code (``H``, ``M``, ``L``, ``LH``, ``HL``, ``LHL``, ``HLH``) or None."""
+        _, flags, _ = FeatureEngine.split_phone(phone)
+        for code in CANONICAL_TONES:
+            if flags.get(TONE_TO_FEATURE[code]):
+                return code
+        return None
+
+    @staticmethod
+    def strip_prosody(phone: str) -> str:
+        """Strip stress marks, tone marks, and downstep while retaining segmental modifiers."""
+        base, flags, _ = FeatureEngine.split_phone(phone)
+        has_h = "\u02b0" in phone
+        base_clean = base.rstrip("\u02b0")
+        out = base_clean
+        if has_h and base_clean not in {"h", "ɦ"}:
+            out += "\u02b0"
+        if flags.get("nasalised"):
+            out += "\u0303"
+        if flags.get("devoiced"):
+            out += "\u0325"
+        if flags.get("palatalised"):
+            out += "\u02b2"
+        if flags.get("labialised"):
+            out += "\u02b7"
+        if flags.get("ejective"):
+            out += "\u02bc"
+        if flags.get("long"):
+            out += "\u02d0"
+        return out
+
+    @staticmethod
+    def format_phone_ipa(phone: str, ipa_tone_style: IPAToneStyle = "chao") -> str:
+        """Format a single phone token using Chao tone letters or combining tone diacritics."""
+        base, flags, stress = FeatureEngine.split_phone(phone)
+        has_h = "\u02b0" in phone
+        base_clean = base.rstrip("\u02b0")
+        tone_code: str | None = None
+        for code in CANONICAL_TONES:
+            if flags.get(TONE_TO_FEATURE[code]):
+                tone_code = code
+                break
+        if tone_code is None and not flags.get("downstep"):
+            return phone
+        prefix = "\u02c8" if flags.get("stress") else (stress if stress == "\u02cc" else "")
+        seg = base_clean
+        if ipa_tone_style == "diacritics" and tone_code is not None:
+            seg = unicodedata.normalize("NFC", seg + TONE_TO_DIACRITIC[tone_code])
+        out = prefix + seg
+        if flags.get("nasalised"):
+            out += "\u0303"
+        if flags.get("devoiced"):
+            out += "\u0325"
+        if has_h and base_clean not in {"h", "ɦ"}:
+            out += "\u02b0"
+        if flags.get("palatalised"):
+            out += "\u02b2"
+        if flags.get("labialised"):
+            out += "\u02b7"
+        if flags.get("ejective"):
+            out += "\u02bc"
+        if flags.get("long"):
+            out += "\u02d0"
+        if ipa_tone_style == "chao" and tone_code is not None:
+            out += TONE_TO_CHAO[tone_code]
+        if flags.get("downstep"):
+            out += _DOWNSTEP_CHAR
+        return out
 
     @staticmethod
     def compose_phone(base: str, flags: dict[str, bool], stress: str = "") -> str:
@@ -747,6 +1046,12 @@ class FeatureEngine:
             out += "\u02bc"
         if flags.get("long"):
             out += "\u02d0"
+        for code in CANONICAL_TONES:
+            if flags.get(TONE_TO_FEATURE[code]):
+                out += TONE_TO_CHAO[code]
+                break
+        if flags.get("downstep"):
+            out += _DOWNSTEP_CHAR
         return out
 
     def get_features(self, phone: str) -> dict[str, bool]:
@@ -772,6 +1077,10 @@ class FeatureEngine:
         feats["labialised"] = flags["labialised"]
         feats["ejective"] = flags["ejective"]
         feats["stress"] = flags["stress"]
+        feats["tone"] = flags["tone"]
+        feats["downstep"] = flags["downstep"]
+        for tk in _TONE_FEATURE_KEYS:
+            feats[tk] = flags[tk]
         if has_aspirated:
             feats["sg"] = True
         if flags["devoiced"]:
@@ -799,9 +1108,23 @@ class FeatureEngine:
         current = self.get_features(phone)
 
         target_flags = dict(flags)
-        for mod_key in ("long", "nasalised", "palatalised", "labialised", "ejective", "stress"):
+        for mod_key in ("long", "nasalised", "palatalised", "labialised", "ejective", "stress", "downstep"):
             if mod_key in norm_muts:
                 target_flags[mod_key] = norm_muts[mod_key]
+        if "tone" in norm_muts and not norm_muts["tone"]:
+            target_flags["tone"] = False
+            for tk in _TONE_FEATURE_KEYS:
+                target_flags[tk] = False
+        for tk in _TONE_FEATURE_KEYS:
+            if tk in norm_muts:
+                if norm_muts[tk]:
+                    for other_tk in _TONE_FEATURE_KEYS:
+                        target_flags[other_tk] = False
+                    target_flags[tk] = True
+                    target_flags["tone"] = True
+                else:
+                    target_flags[tk] = False
+                    target_flags["tone"] = any(target_flags.get(x) for x in _TONE_FEATURE_KEYS)
         target_stress = "\u02c8" if target_flags["stress"] else ("" if "stress" in norm_muts else stress)
 
         # Handle aspiration (ʰ) directly when sg is mutated or cleared
@@ -814,23 +1137,23 @@ class FeatureEngine:
                     return self.compose_phone(base, target_flags, target_stress)
 
         # If only suprasegmentals (or positional-only conditions) changed, return immediately
+        _supra_and_pos = {
+            "long",
+            "nasalised",
+            "palatalised",
+            "labialised",
+            "ejective",
+            "stress",
+            "tone",
+            "downstep",
+            "onset",
+            "coda",
+            "nucleus",
+            "open",
+            "closed",
+        } | _TONE_FEATURE_KEYS
         non_supra = {
-            k: v
-            for k, v in norm_muts.items()
-            if k
-            not in {
-                "long",
-                "nasalised",
-                "palatalised",
-                "labialised",
-                "ejective",
-                "stress",
-                "onset",
-                "coda",
-                "nucleus",
-                "open",
-                "closed",
-            }
+            k: v for k, v in norm_muts.items() if k not in _supra_and_pos
         }
         if not non_supra or (set(non_supra.keys()) == {"sg"} and not non_supra["sg"] and had_h):
             out = self.compose_phone(base, target_flags, target_stress)
@@ -891,7 +1214,17 @@ class FeatureEngine:
                 1 for fk, fv in non_supra.items() if bool(seg_data.get(fk, False)) != fv
             )
             # Soft-check preserved features
-            ignore_soft = {"long", "nasalised", "palatalised", "labialised", "ejective", "stress", "devoiced"}
+            ignore_soft = {
+                "long",
+                "nasalised",
+                "palatalised",
+                "labialised",
+                "ejective",
+                "stress",
+                "devoiced",
+                "tone",
+                "downstep",
+            } | _TONE_FEATURE_KEYS
             if any(k in non_supra for k in ("fricative", "cont", "stop", "affricate")):
                 ignore_soft.add("strid")
             soft_mismatches = sum(
@@ -912,27 +1245,57 @@ class FeatureEngine:
             out = out.replace(best_seg, best_seg + "\u02b0", 1)
         return out
 
-    def closest_in_inventory(self, phone: str, inventory: list[str]) -> str:
+    def closest_in_inventory(
+        self,
+        phone: str,
+        inventory: list[str],
+        *,
+        preserve_prosody: bool = False,
+    ) -> str:
         """Map a foreign phone to the phonetically closest phone in recipient inventory."""
         if not inventory:
             return phone
+        orig_base, orig_flags, orig_stress = self.split_phone(phone)
+        has_prosody = bool(orig_flags.get("tone") or orig_flags.get("downstep") or orig_flags.get("stress") or orig_stress)
+        clean = self.strip_prosody(phone) if has_prosody else phone
+        matched: str | None = None
         if phone in inventory:
-            return phone
-        base, _, _ = self.split_phone(phone)
-        if base in inventory:
-            return base
-        src_feats = self.get_features(phone)
-        best = inventory[0]
-        best_dist = 10_000
-        for cand in inventory:
-            c_feats = self.get_features(cand)
-            if c_feats["syl"] != src_feats["syl"]:
-                continue
-            dist = sum(1 for k, v in src_feats.items() if c_feats.get(k, False) != v)
-            if dist < best_dist:
-                best_dist = dist
-                best = cand
-        return best
+            matched = phone
+        elif clean in inventory:
+            matched = clean
+        elif orig_base in inventory:
+            matched = orig_base
+        else:
+            src_feats = self.get_features(clean)
+            best = inventory[0]
+            best_dist = 10_000
+            for cand in inventory:
+                c_feats = self.get_features(cand)
+                if c_feats["syl"] != src_feats["syl"]:
+                    continue
+                dist = sum(1 for k, v in src_feats.items() if c_feats.get(k, False) != v)
+                if dist < best_dist:
+                    best_dist = dist
+                    best = cand
+            matched = best
+
+        if preserve_prosody and has_prosody and matched is not None:
+            m_base, m_flags, m_stress = self.split_phone(matched)
+            m_has_h = "\u02b0" in matched
+            for tk in _TONE_FEATURE_KEYS:
+                if orig_flags.get(tk):
+                    m_flags[tk] = True
+            if orig_flags.get("tone"):
+                m_flags["tone"] = True
+            if orig_flags.get("downstep"):
+                m_flags["downstep"] = True
+            if orig_flags.get("stress"):
+                m_flags["stress"] = True
+            out = self.compose_phone(m_base.rstrip("\u02b0"), m_flags, orig_stress or m_stress)
+            if m_has_h and m_base.rstrip("\u02b0") not in {"h", "ɦ"}:
+                out = out.replace(m_base.rstrip("\u02b0"), m_base.rstrip("\u02b0") + "\u02b0", 1)
+            return out
+        return matched
 
 
 _ENGINE = FeatureEngine()
@@ -950,7 +1313,8 @@ class PhonologyConfig(BaseModel):
     consonants: list[str] = Field(
         default_factory=lambda: ["p", "b", "t", "d", "k", "g", "m", "n", "s", "r", "l", "w", "j", "h"]
     )
-    stress_rule: Literal["initial", "penultimate", "ultimate", "weight_sensitive"] = "penultimate"
+    stress_rule: StressRule = "penultimate"
+    prosody: ProsodyConfig = Field(default_factory=ProsodyConfig)
     orthography_rules: list[OrthographyRule] = Field(default_factory=list)
     orthography_mode: OrthographyMode = "romanisation"
     orthography_style: OrthographyStyle = "readable"
@@ -972,6 +1336,7 @@ class PhonologyConfig(BaseModel):
             self.capitalise_pronouns,
             self.capitalise_after_prefix,
             self.phonotactics.cache_key(),
+            self.prosody.cache_key(),
             tuple(
                 (
                     tuple(r.ipa_pattern),
@@ -994,7 +1359,73 @@ class PhonologyConfig(BaseModel):
         self._resolved_ortho_cache = (key, resolved)
         return resolved
 
-    def ipa_to_orthography(self, phones: list[str]) -> str:
+    @staticmethod
+    def _accent_to_superscript(accent: str) -> str:
+        if all(ch in _SUPERSCRIPT_ACCENT_DIGITS for ch in accent):
+            return "".join(_SUPERSCRIPT_ACCENT_DIGITS[ch] for ch in accent)
+        return f"^{accent}"
+
+    def _accent_to_diacritic(self, accent: str) -> str:
+        if accent == "1":
+            return _ACCENT_DIACRITIC_ORDER[0]
+        if accent == "2":
+            return _ACCENT_DIACRITIC_ORDER[1]
+        classes = self.prosody.accent_classes or ["1", "2"]
+        try:
+            idx = classes.index(accent)
+        except ValueError:
+            idx = 0
+        return _ACCENT_DIACRITIC_ORDER[idx % len(_ACCENT_DIACRITIC_ORDER)]
+
+    @staticmethod
+    def _add_vowel_diacritic(chunk: str, mark: str) -> str:
+        nfd = unicodedata.normalize("NFD", chunk)
+        chars = list(nfd)
+        for i, ch in enumerate(chars):
+            if ch in _LATIN_VOWEL_BASES:
+                # Inspect combining marks immediately attached to this vowel base
+                j = i + 1
+                has_conflict = False
+                while j < len(chars) and unicodedata.combining(chars[j]) > 0:
+                    if chars[j] in _TOP_PROSODY_CONFLICTS:
+                        has_conflict = True
+                        break
+                    j += 1
+                if has_conflict:
+                    return unicodedata.normalize("NFC", chunk)
+                chars.insert(j, mark)
+                return unicodedata.normalize("NFC", "".join(chars))
+        return unicodedata.normalize("NFC", chunk)
+
+    def format_ipa(self, phones: list[str], accent: str | None = None) -> str:
+        """Format a phone sequence into display IPA respecting prosody tone & accent styles."""
+        formatted = [_ENGINE.format_phone_ipa(p, self.prosody.ipa_tone_style) for p in phones]
+        if not formatted:
+            return ""
+        if self.prosody.system == "pitch_accent" and accent:
+            from strangelang_translate.runtime.sound_eval import (
+                compute_stressed_vowel_indices,
+                syllabify_phones,
+            )
+
+            stressed = sorted(compute_stressed_vowel_indices(phones, self.stress_rule, _ENGINE))
+            target_idx = 0
+            if stressed:
+                sv = stressed[0]
+                syl = syllabify_phones(phones, _ENGINE, self.phonotactics)
+                # Walk back to start of stressed syllable onset
+                bounds_before = [b for b in syl.boundaries if b <= sv]
+                target_idx = max(bounds_before) if bounds_before else 0
+            if 0 <= target_idx < len(formatted):
+                seg = formatted[target_idx].lstrip("\u02c8\u02cc")
+                if self.prosody.ipa_accent_style == "accent_mark":
+                    prefix = "\u02c8" if accent == (self.prosody.accent_classes[0] if self.prosody.accent_classes else "1") else "\u02c8\u0302"
+                else:
+                    prefix = self._accent_to_superscript(accent)
+                formatted[target_idx] = prefix + seg
+        return "".join(formatted)
+
+    def ipa_to_orthography(self, phones: list[str], accent: str | None = None) -> str:
         """Render IPA phones into surface orthography using explicit rules + adaptive solver."""
         from strangelang_translate.orthography.adaptive import render_unlisted_phone
 
@@ -1002,7 +1433,8 @@ class PhonologyConfig(BaseModel):
         sorted_rules = sorted(
             self.orthography_rules, key=lambda r: len(r.ipa_pattern), reverse=True
         )
-        out: list[str] = []
+        chunks: list[str] = []
+        spans: list[tuple[int, int, int]] = []  # (start_phone_idx, end_phone_idx, chunk_idx)
         i = 0
         n = len(phones)
         while i < n:
@@ -1019,7 +1451,11 @@ class PhonologyConfig(BaseModel):
                     ]
                     # Only match bare base if rule pattern itself has no suprasegmental marks
                     if not all(
-                        not any(f for f in _ENGINE.split_phone(pat)[1].values())
+                        not any(
+                            v
+                            for k, v in _ENGINE.split_phone(pat)[1].items()
+                            if k != "tone" and k != "downstep" and k not in _TONE_FEATURE_KEYS
+                        )
                         and "\u02b0" not in pat
                         for pat in rule.ipa_pattern
                     ):
@@ -1052,7 +1488,8 @@ class PhonologyConfig(BaseModel):
                     if not right_ok:
                         continue
 
-                out.append(rule.grapheme)
+                spans.append((i, i + plen, len(chunks)))
+                chunks.append(rule.grapheme)
                 i += plen
                 matched = True
                 break
@@ -1061,13 +1498,158 @@ class PhonologyConfig(BaseModel):
 
             raw_clean = self._strip_suprasegmental_for_ortho(phones[i])
             if raw_clean in resolved.phoneme_map:
-                out.append(resolved.phoneme_map[raw_clean])
+                g = resolved.phoneme_map[raw_clean]
             elif phones[i] in resolved.phoneme_map:
-                out.append(resolved.phoneme_map[phones[i]])
+                g = resolved.phoneme_map[phones[i]]
             else:
-                out.append(render_unlisted_phone(raw_clean, resolved, self, _ENGINE))
+                g = render_unlisted_phone(raw_clean, resolved, self, _ENGINE)
+            spans.append((i, i + 1, len(chunks)))
+            chunks.append(g)
             i += 1
-        return unicodedata.normalize("NFC", "".join(out))
+
+        eff = self.prosody.effective_orthography_marking()
+        if eff == "unmarked" or not chunks:
+            return unicodedata.normalize("NFC", "".join(chunks))
+
+        def _phone_to_chunk_idx(p_idx: int) -> int | None:
+            for s, e, c_idx in spans:
+                if s <= p_idx < e:
+                    return c_idx
+            return None
+
+        sys_kind = self.prosody.system
+        if eff == "diacritics":
+            if sys_kind == "tone":
+                for p_idx, p in enumerate(phones):
+                    t_code = _ENGINE.extract_tone(p)
+                    if t_code is None:
+                        continue
+                    c_idx = _phone_to_chunk_idx(p_idx)
+                    if c_idx is not None:
+                        chunks[c_idx] = self._add_vowel_diacritic(
+                            chunks[c_idx], TONE_TO_DIACRITIC[t_code]
+                        )
+            elif sys_kind == "pitch_accent" and accent:
+                from strangelang_translate.runtime.sound_eval import compute_stressed_vowel_indices
+
+                stressed = sorted(compute_stressed_vowel_indices(phones, self.stress_rule, _ENGINE))
+                v_idxs = [idx for idx, p in enumerate(phones) if _ENGINE.matches(p, {"syl": True})]
+                target_v = stressed[0] if stressed else (v_idxs[0] if v_idxs else None)
+                if target_v is not None:
+                    c_idx = _phone_to_chunk_idx(target_v)
+                    if c_idx is not None:
+                        chunks[c_idx] = self._add_vowel_diacritic(
+                            chunks[c_idx], self._accent_to_diacritic(accent)
+                        )
+            elif sys_kind == "pitch_drop":
+                for p_idx, p in enumerate(phones):
+                    if _ENGINE.split_phone(p)[1].get("downstep"):
+                        c_idx = _phone_to_chunk_idx(p_idx)
+                        if c_idx is not None:
+                            chunks[c_idx] = self._add_vowel_diacritic(chunks[c_idx], "\u0301")
+            elif sys_kind == "stress":
+                from strangelang_translate.runtime.sound_eval import compute_stressed_vowel_indices
+
+                v_idxs = [idx for idx, p in enumerate(phones) if _ENGINE.matches(p, {"syl": True})]
+                has_explicit = any(p.startswith("\u02c8") for p in phones)
+                if len(v_idxs) >= 2 or has_explicit:
+                    stressed = sorted(compute_stressed_vowel_indices(phones, self.stress_rule, _ENGINE))
+                    if stressed:
+                        c_idx = _phone_to_chunk_idx(stressed[0])
+                        if c_idx is not None:
+                            chunks[c_idx] = self._add_vowel_diacritic(chunks[c_idx], "\u0301")
+            return unicodedata.normalize("NFC", "".join(chunks))
+
+        if eff == "numbers":
+            if sys_kind == "tone":
+                from strangelang_translate.runtime.sound_eval import syllabify_phones
+
+                syl = syllabify_phones(phones, _ENGINE, self.phonotactics)
+                tone_order = list(self.prosody.tones) if self.prosody.tones else list(CANONICAL_TONES)
+                bounds_edges = [0, *sorted(syl.boundaries), len(phones)]
+                insert_after_chunk: dict[int, str] = {}
+                for k in range(len(bounds_edges) - 1):
+                    seg_start, seg_end = bounds_edges[k], bounds_edges[k + 1]
+                    t_found: str | None = None
+                    for p_idx in range(seg_start, seg_end):
+                        t_found = _ENGINE.extract_tone(phones[p_idx])
+                        if t_found is not None:
+                            break
+                    if t_found is None:
+                        continue
+                    try:
+                        t_num = str(tone_order.index(t_found) + 1)
+                    except ValueError:
+                        t_num = str(len(tone_order) + 1)
+                    end_c = _phone_to_chunk_idx(seg_end - 1)
+                    if end_c is not None:
+                        insert_after_chunk[end_c] = insert_after_chunk.get(end_c, "") + t_num
+                out_parts: list[str] = []
+                for c_idx, ch in enumerate(chunks):
+                    out_parts.append(ch)
+                    if c_idx in insert_after_chunk:
+                        out_parts.append(insert_after_chunk[c_idx])
+                return unicodedata.normalize("NFC", "".join(out_parts))
+            if sys_kind == "pitch_accent" and accent:
+                return unicodedata.normalize("NFC", "".join(chunks) + accent)
+            if sys_kind == "pitch_drop":
+                from strangelang_translate.runtime.sound_eval import syllabify_phones
+
+                syl = syllabify_phones(phones, _ENGINE, self.phonotactics)
+                bounds_edges = [0, *sorted(syl.boundaries), len(phones)]
+                drop_syl: int | None = None
+                for k in range(len(bounds_edges) - 1):
+                    if any(
+                        _ENGINE.split_phone(phones[p_idx])[1].get("downstep")
+                        for p_idx in range(bounds_edges[k], bounds_edges[k + 1])
+                    ):
+                        drop_syl = k + 1
+                        break
+                suffix = str(drop_syl) if drop_syl is not None else ""
+                return unicodedata.normalize("NFC", "".join(chunks) + suffix)
+            return unicodedata.normalize("NFC", "".join(chunks))
+
+        if eff == "custom":
+            markers = self.prosody.orthography_markers
+            if sys_kind == "tone":
+                from strangelang_translate.runtime.sound_eval import syllabify_phones
+
+                syl = syllabify_phones(phones, _ENGINE, self.phonotactics)
+                bounds_edges = [0, *sorted(syl.boundaries), len(phones)]
+                insert_after_chunk = {}
+                for k in range(len(bounds_edges) - 1):
+                    seg_start, seg_end = bounds_edges[k], bounds_edges[k + 1]
+                    t_found = None
+                    for p_idx in range(seg_start, seg_end):
+                        t_found = _ENGINE.extract_tone(phones[p_idx])
+                        if t_found is not None:
+                            break
+                    if t_found is None:
+                        continue
+                    mk = markers.get(t_found, "")
+                    if mk:
+                        end_c = _phone_to_chunk_idx(seg_end - 1)
+                        if end_c is not None:
+                            insert_after_chunk[end_c] = insert_after_chunk.get(end_c, "") + mk
+                out_parts = []
+                for c_idx, ch in enumerate(chunks):
+                    out_parts.append(ch)
+                    if c_idx in insert_after_chunk:
+                        out_parts.append(insert_after_chunk[c_idx])
+                return unicodedata.normalize("NFC", "".join(out_parts))
+            if sys_kind == "pitch_accent" and accent:
+                mk = markers.get(accent, "")
+                return unicodedata.normalize("NFC", "".join(chunks) + mk)
+            if sys_kind == "pitch_drop":
+                mk = markers.get("downstep", "'")
+                for p_idx, p in enumerate(phones):
+                    if _ENGINE.split_phone(p)[1].get("downstep"):
+                        c_idx = _phone_to_chunk_idx(p_idx)
+                        if c_idx is not None:
+                            chunks[c_idx] = chunks[c_idx] + mk
+                return unicodedata.normalize("NFC", "".join(chunks))
+
+        return unicodedata.normalize("NFC", "".join(chunks))
 
     def orthography_to_ipa_candidates(self, surface: str) -> list[list[str]]:
         """Invert active adaptive mapping + explicit rules to reconstruct candidate IPA sequences."""
@@ -1077,6 +1659,8 @@ class PhonologyConfig(BaseModel):
         if not word:
             return []
         resolved = self.resolve_orthography()
+        eff_prosody = self.prosody.effective_orthography_marking()
+        strip_prosody_diac = eff_prosody == "diacritics" and self.prosody.system != "stress"
 
         # Lowest priority: static generic fallback for unseen letters
         g_map: dict[str, list[str]] = {}
@@ -1113,6 +1697,22 @@ class PhonologyConfig(BaseModel):
                     break
             if not hit:
                 ch = word[i]
+                if strip_prosody_diac:
+                    nfd_ch = unicodedata.normalize("NFD", ch)
+                    base_parts = [c for c in nfd_ch if c not in _TONE_DIACRITIC_CHARS]
+                    tone_parts = [c for c in nfd_ch if c in _TONE_DIACRITIC_CHARS]
+                    if tone_parts and base_parts:
+                        stripped = norm_fn("".join(base_parts))
+                        mapped = list(g_map.get(stripped, [stripped] if stripped.isalpha() else []))
+                        if mapped and self.prosody.system == "tone":
+                            t_code = DIACRITIC_TO_TONE.get(tone_parts[-1])
+                            if t_code is not None:
+                                mapped[-1] = mapped[-1] + TONE_TO_CHAO[t_code]
+                        elif mapped and self.prosody.system == "pitch_drop" and "\u0301" in tone_parts:
+                            mapped[-1] = mapped[-1] + _DOWNSTEP_CHAR
+                        phones.extend(mapped)
+                        i += 1
+                        continue
                 if ch.isalpha():
                     phones.append("g" if ch == "g" else ch)
                 elif unicodedata.combining(ch) == 0 and ch in g_map:

@@ -38,8 +38,10 @@ def render_lexeme_surface(
     lex: Lexeme,
     features: dict[str, str],
     inflected_ipa: list[str],
+    accent: str | None = None,
 ) -> str:
     """Render a lexeme using preserved historical spelling when in latin_script mode."""
+    eff_accent = accent if accent is not None else lex.prosody_accent
     if state.phonology.orthography_mode == "latin_script" and lex.historical_spelling:
         merged = {**lex.inherent_features, **features}
         canon = serialise_feature_key(merged)
@@ -97,4 +99,4 @@ def render_lexeme_surface(
             return f"{pref_sp}{stem_sp}{suf_sp}"
         return lex.historical_spelling
 
-    return state.phonology.ipa_to_orthography(inflected_ipa)
+    return state.phonology.ipa_to_orthography(inflected_ipa, accent=eff_accent)

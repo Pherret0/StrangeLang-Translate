@@ -78,6 +78,8 @@ with warnings.catch_warnings():
         forms: dict[str, list[str]] = Field(default_factory=dict)
         form_boundaries: dict[str, list[int]] = Field(default_factory=dict)
         form_prefix_lens: dict[str, int] = Field(default_factory=dict)
+        prosody_accent: str | None = None
+        form_accents: dict[str, str] = Field(default_factory=dict)
         is_irregular_relic: bool = False
         auto_assigned_class_candidates: list[str] = Field(default_factory=list)
         frequency: float = 4.0

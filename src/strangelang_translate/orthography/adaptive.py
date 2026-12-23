@@ -570,6 +570,29 @@ def resolve_orthography(
     capitalisation: CapitalisationPolicy = phonology.capitalisation
     phono = phonology.phonotactics
 
+    eff_prosody_marking = phonology.prosody.effective_orthography_marking()
+    reserved_prosody_marks: set[str] = set()
+    if eff_prosody_marking == "diacritics" and phonology.prosody.system != "stress":
+        if phonology.prosody.system == "tone":
+            reserved_prosody_marks = {"\u0301", "\u0300", "\u0304", "\u030c", "\u0302"}
+        else:
+            reserved_prosody_marks = {"\u0301", "\u0300"}
+            if len(phonology.prosody.accent_classes) > 2:
+                reserved_prosody_marks.update({"\u0302", "\u030c"})
+
+    def _prioritise_vowel_cands(cands: list[str]) -> list[str]:
+        if not reserved_prosody_marks:
+            return cands
+        safe: list[str] = []
+        conflicting: list[str] = []
+        for c in cands:
+            nfd_chars = unicodedata.normalize("NFD", c)
+            if any(ch in reserved_prosody_marks for ch in nfd_chars):
+                conflicting.append(c)
+            else:
+                safe.append(c)
+        return safe + conflicting
+
     # Deduplicated ordered inventory preserving explicit segments
     raw_inventory: list[str] = []
     seen_inv: set[str] = set()
@@ -1350,7 +1373,7 @@ def resolve_orthography(
             if style == "ascii_only"
             else (["y", "ü", "ŷ", "ÿ"] if "y" not in assigned.values() else ["ü", "ŷ", "ÿ"])
         )
-        cand, src, why = _pick("y", y_cands)
+        cand, src, why = _pick("y", _prioritise_vowel_cands(y_cands))
         _record("y", cand, src, why)
     if "ø" in bv_set and "ø" not in assigned:
         ø_cands = (
@@ -1358,7 +1381,7 @@ def resolve_orthography(
             if style == "ascii_only"
             else (["ö", "ø", "ő"] if style == "diacritic_compact" else ["oe", "ö", "ø", "ő"])
         )
-        cand, src, why = _pick("ø", ø_cands)
+        cand, src, why = _pick("ø", _prioritise_vowel_cands(ø_cands))
         _record("ø", cand, src, why)
     if "œ" in bv_set and "œ" not in assigned:
         œ_cands = (
@@ -1366,11 +1389,11 @@ def resolve_orthography(
             if style == "ascii_only"
             else (["ő", "œ", "ö", "ŏ"] if style == "diacritic_compact" else ["oe", "ő", "ö", "œ", "ŏ"])
         )
-        cand, src, why = _pick("œ", œ_cands)
+        cand, src, why = _pick("œ", _prioritise_vowel_cands(œ_cands))
         _record("œ", cand, src, why)
     if "ʏ" in bv_set and "ʏ" not in assigned:
         ʏ_cands = ["yh", "yu", "yq"] if style == "ascii_only" else ["ÿ", "ü", "ŷ", "ỳ"]
-        cand, src, why = _pick("ʏ", ʏ_cands)
+        cand, src, why = _pick("ʏ", _prioritise_vowel_cands(ʏ_cands))
         _record("ʏ", cand, src, why)
     if "ɶ" in bv_set and "ɶ" not in assigned:
         ɶ_cands = (
@@ -1378,7 +1401,7 @@ def resolve_orthography(
             if style == "ascii_only"
             else (["ö", "ő", "œ", "ŏ", "ǒ"] if style == "diacritic_compact" else ["ö", "ä", "ő", "œ", "ŏ", "ǒ"])
         )
-        cand, src, why = _pick("ɶ", ɶ_cands)
+        cand, src, why = _pick("ɶ", _prioritise_vowel_cands(ɶ_cands))
         _record("ɶ", cand, src, why)
 
     # Pass 2: Assign secondary zone vowels with all plain + front-rounded vowels anchored
@@ -1386,7 +1409,18 @@ def resolve_orthography(
         if sec in assigned:
             continue
         sec_cands = _SECONDARY_VOWEL_CANDIDATES.get(sec, {}).get(style, [sec])
-        cand, src, why = _pick(sec, list(sec_cands))
+        if reserved_prosody_marks and style != "ascii_only":
+            extra_safe = [
+                unicodedata.normalize("NFC", _latin_anchor_for_phone(sec) + mk)
+                for mk in ("\u0308", "\u0328", "\u0323", "\u030a", "\u0307")
+                if mk not in reserved_prosody_marks
+            ]
+            if style == "readable":
+                extra_safe = [f"{_latin_anchor_for_phone(sec)}h"] + extra_safe
+            merged_cands = list(sec_cands) + [c for c in extra_safe if c not in sec_cands]
+            cand, src, why = _pick(sec, _prioritise_vowel_cands(merged_cands))
+        else:
+            cand, src, why = _pick(sec, list(sec_cands))
         _record(sec, cand, src, f"vowel zone split ({why})")
 
     for v in base_vowels:
@@ -1406,8 +1440,9 @@ def resolve_orthography(
         if f["long"] and b in bv_set and _has_unmarked_pair(b, f, "long")
     ]
     if long_vowels:
-        can_double_v = style != "diacritic_compact"
-        if can_double_v:
+        prefer_doubled_for_tone = "\u0304" in reserved_prosody_marks
+        can_double_v = style != "diacritic_compact" or prefer_doubled_for_tone
+        if can_double_v and not prefer_doubled_for_tone:
             for _, vb, _ in long_vowels:
                 bg = assigned.get(vb, vb)
                 # Doubled vowel collides if hiatus is allowed or if gg already used by another phoneme
@@ -1417,12 +1452,28 @@ def resolve_orthography(
                 if _collides(bg + bg, vb + "\u02d0", assigned, phono, eng, capitalisation) is not None:
                     can_double_v = False
                     break
+        elif can_double_v and prefer_doubled_for_tone:
+            # Macron is reserved for Mid tone in tonal languages, so double vowels unless
+            # the doubled grapheme literally duplicates another phoneme's spelling.
+            used_other = {
+                _norm_for_case(g, capitalisation) for g in assigned.values()
+            }
+            for _, vb, _ in long_vowels:
+                bg = assigned.get(vb, vb)
+                if _norm_for_case(bg + bg, capitalisation) in used_other:
+                    can_double_v = False
+                    break
         if can_double_v:
             feature_strategies["vowel_length"] = "doubled"
         elif style == "ascii_only":
             feature_strategies["vowel_length"] = "colon"
         else:
             feature_strategies["vowel_length"] = "macron"
+
+    if phonology.prosody.system != "stress" or phonology.prosody.orthography_marking != "auto":
+        feature_strategies["prosody_orthography"] = (
+            f"{phonology.prosody.system}:{eff_prosody_marking}"
+        )
 
     # 2. Contrastive Ejectives (Cʼ) & Consonant Aspiration (Cʰ)
     ej_cons = [

@@ -9,7 +9,11 @@ from typing import Any, Callable, Literal
 from pydantic import BaseModel, Field
 
 from strangelang_translate.models.lexicon import LexicalRegister, Lexeme, UniversalPOS
-from strangelang_translate.models.morphosyntax import MorphParadigm, resolve_irregular_form
+from strangelang_translate.models.morphosyntax import (
+    MorphParadigm,
+    resolve_cell_accent,
+    resolve_irregular_form,
+)
 from strangelang_translate.models.phonology import IPASegmenter, get_feature_engine
 from strangelang_translate.models.state import LanguageState
 from strangelang_translate.orthography.surface import render_lexeme_surface
@@ -1560,6 +1564,11 @@ class ConlangGenerator:
                 if use_oov_hist and "irreg_surfs" in locals():
                     for fkey, ir_surf in irreg_surfs.items():
                         hist_irreg_sp[fkey] = ir_surf
+                oov_prosody_accent = (
+                    target.phonology.prosody.default_accent
+                    if target.phonology.prosody.system == "pitch_accent"
+                    else None
+                )
                 lex = Lexeme(
                     lexeme_id=f"oov_{lemma}",
                     ipa=evolved_ipa,
@@ -1571,6 +1580,7 @@ class ConlangGenerator:
                     forms=oov_forms,
                     form_boundaries=oov_bnds,
                     form_prefix_lens=oov_plens,
+                    prosody_accent=oov_prosody_accent,
                     register=loan_reg,
                     historical_spelling=lemma if use_oov_hist else None,
                     historical_irregular_spellings=hist_irreg_sp,
@@ -1579,10 +1589,13 @@ class ConlangGenerator:
                 if not lex.forms:
                     oov_par = target.get_paradigm(lex.pos, lex.inflection_class)
                     if oov_par is not None and oov_par.affixes and lex.pos != "NUM":
-                        materialise_lexeme_forms(lex, oov_par, overwrite=True)
+                        materialise_lexeme_forms(
+                            lex, oov_par, overwrite=True, prosody=target.phonology.prosody
+                        )
                 if oov_cache is not None:
                     oov_cache[tok.concept_id] = lex
-                oov_borrowings.append(f"{tok.concept_id} -> /{''.join(evolved_ipa)}/")
+                oov_fmt_ipa = target.phonology.format_ipa(evolved_ipa, accent=oov_prosody_accent)
+                oov_borrowings.append(f"{tok.concept_id} -> /{oov_fmt_ipa}/")
                 if oov_records is not None:
                     oov_records.append(
                         OOVBorrowingRecord(
@@ -1590,7 +1603,9 @@ class ConlangGenerator:
                             pos=tok.pos,
                             donor_ipa=list(base_ipa),
                             evolved_ipa=list(evolved_ipa),
-                            surface=render_lexeme_surface(target, lex, {}, evolved_ipa),
+                            surface=render_lexeme_surface(
+                                target, lex, {}, evolved_ipa, accent=oov_prosody_accent
+                            ),
                             donor_node_id=eff_donor_id,
                             target_node_id=target.metadata.node_id,
                             persist_node_id=persist_node_id,
@@ -1618,7 +1633,8 @@ class ConlangGenerator:
             else:
                 inf_ipa, feat_tags = list(lex.ipa), []
 
-        surf = render_lexeme_surface(target, lex, features, inf_ipa)
+        cell_accent = resolve_cell_accent(lex, features, paradigm, target.phonology.prosody)
+        surf = render_lexeme_surface(target, lex, features, inf_ipa, accent=cell_accent)
         cap_policy = target.phonology.capitalisation
         skip_pref = target.phonology.capitalise_after_prefix
         pron_cap = target.phonology.capitalise_pronouns
@@ -1645,9 +1661,10 @@ class ConlangGenerator:
         if prefix_len > 0 and surf:
             self._token_prefix_lens[surf] = prefix_len
         root_label = tok.concept_id.split("|")[0]
-        return surf, "".join(inf_ipa), RenderedTokenEvent(
+        fmt_ipa = target.phonology.format_ipa(inf_ipa, accent=cell_accent)
+        return surf, fmt_ipa, RenderedTokenEvent(
             surface=surf,
-            ipa="".join(inf_ipa),
+            ipa=fmt_ipa,
             concept_id=tok.concept_id,
             pos=tok.pos,
             root_label=root_label,

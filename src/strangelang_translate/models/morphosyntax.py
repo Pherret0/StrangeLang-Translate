@@ -9,7 +9,26 @@ from pydantic import BaseModel, Field
 from strangelang_translate.models.lexicon import Lexeme, UniversalPOS, parse_feature_key, serialise_feature_key
 
 if TYPE_CHECKING:
-    from strangelang_translate.models.phonology import FeatureEngine
+    from strangelang_translate.models.phonology import FeatureEngine, ProsodyConfig
+
+
+def normalise_accent_effect(val: str | None) -> str | None:
+    """Normalise affix accent effect aliases (e.g. ``force_2`` -> ``2``)."""
+    if val is None:
+        return None
+    raw = str(val).strip()
+    if not raw or raw.lower() in {"none", "off"}:
+        return None
+    low = raw.lower()
+    if low == "inherit":
+        return "inherit"
+    if low in {"deaccent", "unaccented", "strip_downstep"}:
+        return "deaccent"
+    if low in {"pre_accent", "preaccent"}:
+        return "pre_accent"
+    if low.startswith("force_"):
+        return raw[len("force_") :].strip()
+    return raw
 
 
 class AffixRule(BaseModel):
@@ -26,6 +45,7 @@ class AffixRule(BaseModel):
     conditioning_env: str | None = None
     source_lexeme_id: str | None = None
     gloss_label: str | None = None
+    accent_effect: str | None = None
 
     def matches(self, target_features: dict[str, str]) -> bool:
         """Return True if all features required by this affix are present in target_features."""
@@ -128,12 +148,12 @@ def _effective_case_features(
     return effective
 
 
-def resolve_materialised_form(
+def _match_materialised_form_key(
     lexeme: Lexeme,
     target_features: dict[str, str],
     paradigm: MorphParadigm,
-) -> tuple[list[str], int, list[str], set[str]] | None:
-    """Resolve an evolved cell from ``lexeme.forms``, returning ``(ipa, prefix_len, gloss, covered)``."""
+) -> tuple[str, dict[str, str]] | None:
+    """Locate the best-matching key in ``lexeme.forms`` for *target_features*."""
     if not lexeme.forms:
         return None
     merged = {**lexeme.inherent_features, **target_features}
@@ -148,30 +168,88 @@ def resolve_materialised_form(
     scoped = {k: v for k, v in effective.items() if k in form_dims}
     exact_key = serialise_feature_key(scoped)
 
+    if exact_key in lexeme.forms:
+        return exact_key, scoped
+
     matched_key: str | None = None
     matched_feats: dict[str, str] = {}
-    if exact_key in lexeme.forms:
-        matched_key = exact_key
-        matched_feats = scoped
-    else:
-        best_score = -1
-        for fkey in lexeme.forms:
-            f_feats = parse_feature_key(fkey)
-            if all(effective.get(fk) == fv for fk, fv in f_feats.items()):
-                overlap = sum(1 for fk in f_feats if fk in effective)
-                # Empty key ("") acts as unmarked citation default when nothing more specific matches
-                score = overlap * 10 + len(f_feats)
-                if score > best_score:
-                    best_score = score
-                    matched_key = fkey
-                    matched_feats = f_feats
+    best_score = -1
+    for fkey in lexeme.forms:
+        f_feats = parse_feature_key(fkey)
+        if all(effective.get(fk) == fv for fk, fv in f_feats.items()):
+            overlap = sum(1 for fk in f_feats if fk in effective)
+            score = overlap * 10 + len(f_feats)
+            if score > best_score:
+                best_score = score
+                matched_key = fkey
+                matched_feats = f_feats
 
     if matched_key is None:
         return None
+    return matched_key, matched_feats
 
+
+def resolve_materialised_form(
+    lexeme: Lexeme,
+    target_features: dict[str, str],
+    paradigm: MorphParadigm,
+) -> tuple[list[str], int, list[str], set[str]] | None:
+    """Resolve an evolved cell from ``lexeme.forms``, returning ``(ipa, prefix_len, gloss, covered)``."""
+    hit = _match_materialised_form_key(lexeme, target_features, paradigm)
+    if hit is None:
+        return None
+    matched_key, matched_feats = hit
+    merged = {**lexeme.inherent_features, **target_features}
+    effective = _effective_case_features(merged, paradigm.affixes)
     _, _, gloss = paradigm._select_affixes(matched_feats or effective, only_uncovered=False)
     p_len = lexeme.form_prefix_lens.get(matched_key, 0)
     return list(lexeme.forms[matched_key]), p_len, gloss, set(matched_feats.keys())
+
+
+def resolve_cell_accent(
+    lexeme: Lexeme,
+    target_features: dict[str, str],
+    paradigm: MorphParadigm | None,
+    prosody: ProsodyConfig | None,
+) -> str | None:
+    """Resolve the active word-melody pitch accent for a lexeme cell."""
+    if prosody is None or prosody.system != "pitch_accent":
+        return None
+    if not prosody.affix_accent_interaction:
+        return lexeme.prosody_accent
+
+    merged = {**lexeme.inherent_features, **target_features}
+    # 1. Exact/best materialised cell accent override if present
+    if lexeme.form_accents:
+        if paradigm is not None and lexeme.forms:
+            hit = _match_materialised_form_key(lexeme, target_features, paradigm)
+            if hit is not None and hit[0] in lexeme.form_accents:
+                return lexeme.form_accents[hit[0]]
+        exact_k = serialise_feature_key(merged)
+        if exact_k in lexeme.form_accents:
+            return lexeme.form_accents[exact_k]
+
+    # 2. Outermost selected affix with an explicit accent class wins
+    if paradigm is not None:
+        effective = _effective_case_features(merged, paradigm.affixes)
+        pref_rules, infix_rules, suf_rules = paradigm._select_affix_rules(
+            effective, only_uncovered=False
+        )
+        # Check outer suffixes first, then outer prefixes, then infixes
+        for r in reversed(suf_rules):
+            eff = normalise_accent_effect(r.accent_effect)
+            if eff and eff not in {"inherit", "deaccent", "pre_accent"}:
+                return eff
+        for r in pref_rules:
+            eff = normalise_accent_effect(r.accent_effect)
+            if eff and eff not in {"inherit", "deaccent", "pre_accent"}:
+                return eff
+        for r in reversed(infix_rules):
+            eff = normalise_accent_effect(r.accent_effect)
+            if eff and eff not in {"inherit", "deaccent", "pre_accent"}:
+                return eff
+
+    return lexeme.prosody_accent
 
 
 class MorphParadigm(BaseModel):

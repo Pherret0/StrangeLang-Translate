@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from strangelang_translate.models.lexicon import UniversalPOS, parse_feature_key
+from strangelang_translate.models.morphosyntax import resolve_cell_accent
 from strangelang_translate.models.state import LanguageState
 from strangelang_translate.orthography.surface import render_lexeme_surface
 from strangelang_translate.translation.disambiguation import AmbiguityOption, AmbiguityPrompt
@@ -88,7 +89,8 @@ class ReverseIndex(BaseModel):
                     surface_map.setdefault(base_surf, []).append(reading)
 
             for feats, form_ipa in forms:
-                surf = _norm_key(render_lexeme_surface(state, lex, feats, form_ipa))
+                f_accent = resolve_cell_accent(lex, feats, paradigm, state.phonology.prosody)
+                surf = _norm_key(render_lexeme_surface(state, lex, feats, form_ipa, accent=f_accent))
                 if not surf:
                     continue
                 for cid in concepts_for_lex:

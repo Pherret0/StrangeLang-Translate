@@ -18,9 +18,10 @@ from strangelang_translate.models.morphosyntax import (
     AffixRule,
     MorphParadigm,
     apply_infix_to_stem,
+    normalise_accent_effect,
     resolve_irregular_form,
 )
-from strangelang_translate.models.phonology import FeatureEngine, get_feature_engine
+from strangelang_translate.models.phonology import FeatureEngine, ProsodyConfig, get_feature_engine
 from strangelang_translate.models.state import LanguageState
 from strangelang_translate.runtime.sound_eval import (
     SoundRuleAST,
@@ -176,11 +177,44 @@ def select_grouped_affix_rules(
     return prefixes, suffixes
 
 
+def _strip_downstep_from_phones(phones: list[str], engine: FeatureEngine) -> list[str]:
+    return [engine.apply_features(p, {"downstep": False}) if engine.split_phone(p)[1].get("downstep") else p for p in phones]
+
+
+def _apply_affix_downstep_effects(
+    phones: list[str],
+    stem_end_idx: int,
+    suf_rules: list[AffixRule],
+    engine: FeatureEngine,
+) -> list[str]:
+    """Apply Japanese-style ``deaccent`` or ``pre_accent`` suffix effects to an assembled cell."""
+    effect: str | None = None
+    for r in reversed(suf_rules):
+        eff = normalise_accent_effect(r.accent_effect)
+        if eff in {"deaccent", "pre_accent"}:
+            effect = eff
+            break
+    if effect == "deaccent":
+        return _strip_downstep_from_phones(phones, engine)
+    if effect == "pre_accent":
+        cleaned = _strip_downstep_from_phones(phones, engine)
+        stem_vowels = [
+            i
+            for i in range(min(stem_end_idx, len(cleaned)))
+            if engine.matches(cleaned[i], {"syl": True})
+        ]
+        if stem_vowels:
+            cleaned[stem_vowels[-1]] = engine.apply_features(cleaned[stem_vowels[-1]], {"downstep": True})
+        return cleaned
+    return phones
+
+
 def assemble_cell_with_boundaries(
     lex: Lexeme,
     paradigm: MorphParadigm,
     bundle: dict[str, str],
     stress_rule: str = "initial",
+    prosody: ProsodyConfig | None = None,
 ) -> tuple[list[str], list[int], int]:
     """Assemble ``(full_ipa, morpheme_boundaries, prefix_len)`` for one paradigm cell."""
     merged = {**lex.inherent_features, **bundle}
@@ -222,38 +256,84 @@ def assemble_cell_with_boundaries(
     for sb in stem_bnds:
         boundaries.append(prefix_len + sb)
     out.extend(stem)
+    stem_end_idx = len(out)
     for sf in suf_rules:
         if sf.ipa:
             if out and len(out) not in boundaries:
                 boundaries.append(len(out))
             out.extend(sf.ipa)
 
+    if (
+        prosody is not None
+        and prosody.system == "pitch_drop"
+        and prosody.affix_accent_interaction
+        and suf_rules
+    ):
+        out = _apply_affix_downstep_effects(out, stem_end_idx, suf_rules, get_feature_engine())
+
     clean_bnds = sorted({b for b in boundaries if 0 < b < len(out)})
     return out, clean_bnds, prefix_len
+
+
+def _compute_bundle_pitch_accent(
+    lex: Lexeme,
+    paradigm: MorphParadigm,
+    bundle: dict[str, str],
+    prosody: ProsodyConfig,
+) -> str | None:
+    if prosody.system != "pitch_accent":
+        return None
+    if not prosody.affix_accent_interaction:
+        return lex.prosody_accent
+    merged = {**lex.inherent_features, **bundle}
+    pref_rules, infix_rules, suf_rules = select_grouped_affix_rules_full(
+        paradigm, merged, only_uncovered=False
+    )
+    for r in reversed(suf_rules):
+        eff = normalise_accent_effect(r.accent_effect)
+        if eff and eff not in {"inherit", "deaccent", "pre_accent"}:
+            return eff
+    for r in pref_rules:
+        eff = normalise_accent_effect(r.accent_effect)
+        if eff and eff not in {"inherit", "deaccent", "pre_accent"}:
+            return eff
+    for r in reversed(infix_rules):
+        eff = normalise_accent_effect(r.accent_effect)
+        if eff and eff not in {"inherit", "deaccent", "pre_accent"}:
+            return eff
+    return lex.prosody_accent
 
 
 def materialise_lexeme_forms(
     lex: Lexeme,
     paradigm: MorphParadigm,
     overwrite: bool = False,
+    prosody: ProsodyConfig | None = None,
 ) -> None:
-    """Populate ``lex.forms``, ``form_boundaries``, and ``form_prefix_lens`` from *paradigm*."""
+    """Populate ``lex.forms``, ``form_boundaries``, ``form_prefix_lens``, and ``form_accents``."""
     if not paradigm.affixes:
         return
     if overwrite:
         lex.forms.clear()
         lex.form_boundaries.clear()
         lex.form_prefix_lens.clear()
+        lex.form_accents.clear()
 
     bundles = paradigm.enumerate_cell_bundles(lex)
     for b in bundles:
         fkey = serialise_feature_key(b)
         if not overwrite and fkey in lex.forms:
             continue
-        full_ipa, bnds, p_len = assemble_cell_with_boundaries(lex, paradigm, b)
+        full_ipa, bnds, p_len = assemble_cell_with_boundaries(
+            lex, paradigm, b, prosody=prosody
+        )
         lex.forms[fkey] = full_ipa
         lex.form_boundaries[fkey] = bnds
         lex.form_prefix_lens[fkey] = p_len
+        if prosody is not None and prosody.system == "pitch_accent":
+            acc = _compute_bundle_pitch_accent(lex, paradigm, b, prosody)
+            if acc is not None:
+                lex.form_accents[fkey] = acc
 
 
 def stem_matches_conditioning(stem: list[str], cond: str, engine: FeatureEngine) -> bool:
@@ -402,6 +482,7 @@ def evolve_oov_cells_forward(
     stress_rule = target_state.phonology.stress_rule
     target_pt = target_state.phonology.phonotactics
     target_inv = target_state.phonology.vowels + target_state.phonology.consonants
+    keep_prosody = target_state.phonology.prosody.system in {"tone", "pitch_drop"}
 
     sound_rules: list[SoundRuleAST] = []
     for raw_rule in declarative_oov_chain or []:
@@ -423,7 +504,10 @@ def evolve_oov_cells_forward(
                     phonotactics=target_pt,
                 )
             if target_inv:
-                phones = [eng.closest_in_inventory(p, target_inv) for p in phones]
+                phones = [
+                    eng.closest_in_inventory(p, target_inv, preserve_prosody=keep_prosody)
+                    for p in phones
+                ]
             tmp_lex.forms[fkey] = phones
             tmp_lex.form_boundaries[fkey] = bnds
             tmp_lex.form_prefix_lens[fkey] = plen
@@ -436,7 +520,10 @@ def evolve_oov_cells_forward(
                     base_ev, sr, stress_rule=stress_rule, engine=eng, phonotactics=target_pt
                 )
             if target_inv:
-                base_ev = [eng.closest_in_inventory(p, target_inv) for p in base_ev]
+                base_ev = [
+                    eng.closest_in_inventory(p, target_inv, preserve_prosody=keep_prosody)
+                    for p in base_ev
+                ]
             evolved_cit = base_ev
         inf_cls, _ = select_productive_class_for_new_word(target_state, pos, evolved_cit, eng)
         return (
@@ -453,6 +540,9 @@ def evolve_oov_cells_forward(
             phones, sr, stress_rule=stress_rule, engine=eng, phonotactics=target_pt
         )
     if target_inv:
-        phones = [eng.closest_in_inventory(p, target_inv) for p in phones]
+        phones = [
+            eng.closest_in_inventory(p, target_inv, preserve_prosody=keep_prosody)
+            for p in phones
+        ]
     inf_cls, _ = select_productive_class_for_new_word(target_state, pos, phones, eng)
     return phones, {}, {}, {}, inf_cls

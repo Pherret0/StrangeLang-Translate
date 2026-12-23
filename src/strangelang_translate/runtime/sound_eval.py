@@ -16,6 +16,23 @@ POSITIONAL_SYLLABLE_FEATURES: frozenset[str] = frozenset(
     {"onset", "coda", "nucleus", "open", "closed"}
 )
 
+_TONE_SHORTHAND_MAP: dict[str, str] = {
+    "H": "high_tone",
+    "M": "mid_tone",
+    "L": "low_tone",
+    "LH": "rising_tone",
+    "HL": "falling_tone",
+    "LHL": "dipping_tone",
+    "HLH": "peaking_tone",
+}
+
+
+def _normalise_rule_feature_key(raw_key: str) -> str:
+    stripped = raw_key.strip()
+    if stripped in _TONE_SHORTHAND_MAP:
+        return _TONE_SHORTHAND_MAP[stripped]
+    return stripped
+
 
 class SoundRuleSyntaxError(ValueError):
     """Raised when a declarative sound rule string has invalid syntax or disallowed directives."""
@@ -235,7 +252,7 @@ def _parse_pattern_element(tok: str) -> PatternElement:
         if parts and all(p[0] in {"+", "-"} for p in parts):
             feats: dict[str, bool] = {}
             for p in parts:
-                feats[p[1:].strip()] = p[0] == "+"
+                feats[_normalise_rule_feature_key(p[1:])] = p[0] == "+"
             return PatternElement(kind="features", features=feats, repeat_star=repeat_star)
         return PatternElement(kind="set", choices=tuple(parts), repeat_star=repeat_star)
     return PatternElement(kind="literal", literal=tok, repeat_star=repeat_star)
@@ -316,7 +333,7 @@ def _parse_replacement(expr: str) -> ReplacementSpec:
         inner = expr[1:-1].strip()
         parts = [p.strip() for p in inner.split(",") if p.strip()]
         if parts and all(p[0] in {"+", "-"} for p in parts):
-            feats = {p[1:].strip(): (p[0] == "+") for p in parts}
+            feats = {_normalise_rule_feature_key(p[1:]): (p[0] == "+") for p in parts}
             return ReplacementSpec(kind="features", features=feats)
     tokens = _split_top_level_tokens(expr)
     literals: list[str] = []
@@ -406,6 +423,8 @@ def compute_stressed_vowel_indices(
 
     if explicit:
         return explicit
+    if stress_rule in {"none", "lexical"}:
+        return set()
     if not vowel_indices:
         return set()
     if len(vowel_indices) == 1:
@@ -414,6 +433,8 @@ def compute_stressed_vowel_indices(
         return {vowel_indices[0]}
     if stress_rule == "ultimate":
         return {vowel_indices[-1]}
+    if stress_rule == "antepenultimate":
+        return {vowel_indices[-3] if len(vowel_indices) >= 3 else vowel_indices[0]}
     if stress_rule == "weight_sensitive" and len(vowel_indices) >= 3:
         penult_idx = vowel_indices[-2]
         ult_idx = vowel_indices[-1]
@@ -445,6 +466,21 @@ def _match_single_element(
         if lit_flags.get("long") and not flags.get("long"):
             return False
         if lit_flags.get("nasalised") and not flags.get("nasalised"):
+            return False
+        if lit_flags.get("tone") and any(
+            lit_flags.get(k) != flags.get(k)
+            for k in (
+                "high_tone",
+                "mid_tone",
+                "low_tone",
+                "rising_tone",
+                "falling_tone",
+                "dipping_tone",
+                "peaking_tone",
+            )
+        ):
+            return False
+        if lit_flags.get("downstep") and not flags.get("downstep"):
             return False
         if "\u02b0" in elem.literal and "\u02b0" not in phone:
             return False
