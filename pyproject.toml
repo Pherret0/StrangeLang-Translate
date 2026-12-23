@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "strangelang-translate"
-version = "0.1.0"
+version = "0.2.0"
 description = "Read-only .slang bundle runtime and standalone open-source translation app and runtime for StrangeLang."
 readme = "README.md"
 license = {text = "BSD-3-Clause"}
