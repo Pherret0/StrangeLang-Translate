@@ -93,8 +93,7 @@ jobs:
           # Prevent linuxdeploy FUSE issues and strip failures on Ubuntu 24.04 AppImage builds
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
-          # Optional Windows/macOS signing hooks (left unset for unsigned community builds;
-          # SignPath OSS code signing can be integrated against these released artefacts)
+          # Optional macOS signing hooks (left unset for community builds signed via GPG checksums)
           _APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           _APPLE_ID: ${{ secrets.APPLE_ID }}
           _APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
