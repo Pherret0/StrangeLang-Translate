@@ -76,7 +76,11 @@ def adapt_loan_phones(
         for raw in adaptation_rules:
             for ast_rule in parse_sound_rules(raw):
                 phones = apply_sound_rule_to_phones(
-                    phones, ast_rule, state.phonology.stress_rule, engine
+                    phones,
+                    ast_rule,
+                    state.phonology.stress_rule,
+                    engine,
+                    phonotactics=state.phonology.phonotactics,
                 )
 
     if adaptation_mode == "strict":
@@ -396,6 +400,7 @@ def evolve_oov_cells_forward(
         materialise_lexeme_forms(tmp_lex, donor_par, overwrite=True)
 
     stress_rule = target_state.phonology.stress_rule
+    target_pt = target_state.phonology.phonotactics
     target_inv = target_state.phonology.vowels + target_state.phonology.consonants
 
     sound_rules: list[SoundRuleAST] = []
@@ -415,6 +420,7 @@ def evolve_oov_cells_forward(
                     engine=eng,
                     morpheme_boundaries=bnds,
                     prefix_len=plen,
+                    phonotactics=target_pt,
                 )
             if target_inv:
                 phones = [eng.closest_in_inventory(p, target_inv) for p in phones]
@@ -427,7 +433,7 @@ def evolve_oov_cells_forward(
             base_ev = list(lemma_ipa)
             for sr in sound_rules:
                 base_ev, _, _ = apply_sound_rule_to_phones_with_boundaries(
-                    base_ev, sr, stress_rule=stress_rule, engine=eng
+                    base_ev, sr, stress_rule=stress_rule, engine=eng, phonotactics=target_pt
                 )
             if target_inv:
                 base_ev = [eng.closest_in_inventory(p, target_inv) for p in base_ev]
@@ -444,7 +450,7 @@ def evolve_oov_cells_forward(
     phones = list(lemma_ipa)
     for sr in sound_rules:
         phones, _, _ = apply_sound_rule_to_phones_with_boundaries(
-            phones, sr, stress_rule=stress_rule, engine=eng
+            phones, sr, stress_rule=stress_rule, engine=eng, phonotactics=target_pt
         )
     if target_inv:
         phones = [eng.closest_in_inventory(p, target_inv) for p in phones]

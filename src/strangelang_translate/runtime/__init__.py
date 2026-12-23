@@ -31,15 +31,19 @@ from strangelang_translate.runtime.oov_eval import (
     stem_matches_conditioning,
 )
 from strangelang_translate.runtime.sound_eval import (
+    POSITIONAL_SYLLABLE_FEATURES,
     PatternElement,
     ReplacementSpec,
     SoundRuleAST,
     SoundRuleSyntaxError,
+    SyllableAnalysis,
     apply_sound_rule_to_phones,
     apply_sound_rule_to_phones_with_boundaries,
     compute_stressed_vowel_indices,
     parse_sound_rule,
     parse_sound_rules,
+    rule_uses_syllable_info,
+    syllabify_phones,
 )
 
 __all__ = [
@@ -52,12 +56,14 @@ __all__ = [
     "HeuristicOfflineDomainLookup",
     "KaikkiOfflineIndex",
     "LexicalMetadataResolver",
+    "POSITIONAL_SYLLABLE_FEATURES",
     "PatternElement",
     "ProbabilisticOOVRoute",
     "PronunciationResolver",
     "ReplacementSpec",
     "SoundRuleAST",
     "SoundRuleSyntaxError",
+    "SyllableAnalysis",
     "XWNDFileLookup",
     "adapt_loan_phones",
     "apply_sound_rule_to_phones",
@@ -75,6 +81,8 @@ __all__ = [
     "parse_sound_rule",
     "parse_sound_rules",
     "prebake_permissive_dictionaries",
+    "rule_uses_syllable_info",
     "select_productive_class_for_new_word",
     "stem_matches_conditioning",
+    "syllabify_phones",
 ]

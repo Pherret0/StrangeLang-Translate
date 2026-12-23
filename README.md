@@ -84,6 +84,12 @@ gpg --verify .\SHA256SUMS.txt.asc .\SHA256SUMS.txt
 Get-FileHash ".\StrangeLang Translate_0.1.0_x64-setup.exe" -Algorithm SHA256
 ```
 
+### Code Signing Policy
+- Free code signing for Windows desktop releases is being arranged through [SignPath.io](https://about.signpath.io/), with certificates provided by the [SignPath Foundation](https://signpath.org/).
+- Signed binaries are built exclusively from this public repository via automated GitHub Actions workflows (`.github/workflows/release-desktop.yml`).
+- **Committers / Approvers:** Ellie Strange (`@Pherret0`, project author and sole maintainer).
+- **Privacy Policy:** See **Privacy & Network Behaviour** above (zero telemetry; local-only execution).
+
 ---
 
 ## Container Deployment

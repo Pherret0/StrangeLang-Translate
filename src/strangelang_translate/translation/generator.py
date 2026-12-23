@@ -179,6 +179,7 @@ def _apply_sound_chain_to_phones(
     phones: list[str],
     chain: list[str] | None,
     stress_rule: str,
+    phonotactics: Any = None,
 ) -> list[str]:
     out = list(phones)
     if not chain:
@@ -187,7 +188,9 @@ def _apply_sound_chain_to_phones(
     for raw_rule in chain:
         for ast_r in parse_sound_rules(raw_rule):
             if isinstance(ast_r, SoundRuleAST):
-                out = apply_sound_rule_to_phones(out, ast_r, stress_rule, engine)
+                out = apply_sound_rule_to_phones(
+                    out, ast_r, stress_rule, engine, phonotactics=phonotactics
+                )
     return out
 
 
@@ -1353,7 +1356,10 @@ class ConlangGenerator:
                     for ast_r in parse_sound_rules(raw_rule):
                         if isinstance(ast_r, SoundRuleAST):
                             sfx_phones = apply_sound_rule_to_phones(
-                                sfx_phones, ast_r, target.phonology.stress_rule
+                                sfx_phones,
+                                ast_r,
+                                target.phonology.stress_rule,
+                                phonotactics=target.phonology.phonotactics,
                             )
             target_inv = target.phonology.vowels + target.phonology.consonants
             if target_inv:

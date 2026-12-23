@@ -5,7 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-from strangelang_translate.models.phonology import FeatureEngine, IPASegmenter, get_feature_engine
+from strangelang_translate.models.phonology import (
+    FeatureEngine,
+    IPASegmenter,
+    PhonotacticsProfile,
+    get_feature_engine,
+)
+
+POSITIONAL_SYLLABLE_FEATURES: frozenset[str] = frozenset(
+    {"onset", "coda", "nucleus", "open", "closed"}
+)
 
 
 class SoundRuleSyntaxError(ValueError):
@@ -16,7 +25,9 @@ class SoundRuleSyntaxError(ValueError):
 class PatternElement:
     """Single element in a phonological target or environment pattern."""
 
-    kind: Literal["boundary", "morpheme_boundary", "literal", "set", "features", "zero"]
+    kind: Literal[
+        "boundary", "morpheme_boundary", "syllable_boundary", "literal", "set", "features", "zero"
+    ]
     literal: str = ""
     choices: tuple[str, ...] = ()
     features: dict[str, bool] = field(default_factory=dict)
@@ -39,6 +50,137 @@ class SoundRuleAST:
     left_env: tuple[PatternElement, ...] = ()
     right_env: tuple[PatternElement, ...] = ()
     raw: str = ""
+
+
+@dataclass(frozen=True)
+class SyllableAnalysis:
+    """Computed syllable boundaries and segment-position sets for a phone sequence."""
+
+    boundaries: frozenset[int] = field(default_factory=frozenset)
+    onset_indices: frozenset[int] = field(default_factory=frozenset)
+    nucleus_indices: frozenset[int] = field(default_factory=frozenset)
+    coda_indices: frozenset[int] = field(default_factory=frozenset)
+    open_syllable_indices: frozenset[int] = field(default_factory=frozenset)
+    closed_syllable_indices: frozenset[int] = field(default_factory=frozenset)
+
+
+_EMPTY_SYLLABLE_ANALYSIS = SyllableAnalysis()
+
+
+def _sonority_rank(phone: str, engine: FeatureEngine) -> int:
+    """Clements 5-level Sonority Sequencing Principle rank (0=obstruent .. 4=vowel)."""
+    feats = engine.get_features(phone)
+    if feats.get("syl"):
+        return 4
+    if not feats.get("son"):
+        return 0
+    if feats.get("nas"):
+        return 1
+    if feats.get("lat") or feats.get("rhotic") or feats.get("trill") or feats.get("tap"):
+        return 2
+    return 3
+
+
+def _valid_sonority_onset(run: list[str], engine: FeatureEngine) -> bool:
+    if len(run) <= 1:
+        return True
+    ranks = [_sonority_rank(p, engine) for p in run]
+    return all(ranks[i] < ranks[i + 1] for i in range(len(ranks) - 1))
+
+
+def syllabify_phones(
+    phones: list[str],
+    engine: FeatureEngine,
+    phonotactics: PhonotacticsProfile | None = None,
+) -> SyllableAnalysis:
+    """Syllabify *phones* using Sonority-Guided Maximal Onset respecting *phonotactics*."""
+    vowel_idxs = [i for i, p in enumerate(phones) if engine.matches(p, {"syl": True})]
+    if not vowel_idxs:
+        return _EMPTY_SYLLABLE_ANALYSIS
+
+    internal_boundaries: list[int] = []
+    has_pt = phonotactics is not None and phonotactics.has_constraints()
+    for k in range(len(vowel_idxs) - 1):
+        c_start = vowel_idxs[k] + 1
+        c_end = vowel_idxs[k + 1]
+        run = phones[c_start:c_end]
+        if not run:
+            internal_boundaries.append(c_start)
+            continue
+
+        chosen_s: int | None = None
+        if has_pt:
+            assert phonotactics is not None
+            require_ssp = not bool(phonotactics.allowed_onset_clusters)
+            # Pass 1: phonotactics + rising sonority (unless explicit onset clusters override SSP)
+            for s in range(len(run) + 1):
+                coda_part = run[:s]
+                onset_part = run[s:]
+                if (
+                    phonotactics._coda_ok(coda_part, engine)
+                    and phonotactics._onset_ok(onset_part, engine)
+                    and (not require_ssp or _valid_sonority_onset(onset_part, engine))
+                ):
+                    chosen_s = s
+                    break
+            # Pass 2: phonotactics alone
+            if chosen_s is None:
+                for s in range(len(run) + 1):
+                    if phonotactics._coda_ok(run[:s], engine) and phonotactics._onset_ok(
+                        run[s:], engine
+                    ):
+                        chosen_s = s
+                        break
+        # Fallback / unconstrained: smallest s with rising-sonority onset
+        if chosen_s is None:
+            for s in range(len(run) + 1):
+                if _valid_sonority_onset(run[s:], engine):
+                    chosen_s = s
+                    break
+        if chosen_s is None:
+            chosen_s = len(run)
+        internal_boundaries.append(c_start + chosen_s)
+
+    onsets: set[int] = set()
+    nuclei: set[int] = set(vowel_idxs)
+    codas: set[int] = set()
+    open_idxs: set[int] = set()
+    closed_idxs: set[int] = set()
+
+    bounds_edges = [0, *internal_boundaries, len(phones)]
+    for k, v_idx in enumerate(vowel_idxs):
+        start = bounds_edges[k]
+        end = bounds_edges[k + 1]
+        for idx in range(start, v_idx):
+            onsets.add(idx)
+        for idx in range(v_idx + 1, end):
+            codas.add(idx)
+        target_set = open_idxs if (v_idx + 1 == end) else closed_idxs
+        for idx in range(start, end):
+            target_set.add(idx)
+
+    return SyllableAnalysis(
+        boundaries=frozenset(internal_boundaries),
+        onset_indices=frozenset(onsets),
+        nucleus_indices=frozenset(nuclei),
+        coda_indices=frozenset(codas),
+        open_syllable_indices=frozenset(open_idxs),
+        closed_syllable_indices=frozenset(closed_idxs),
+    )
+
+
+def rule_uses_syllable_info(rule: SoundRuleAST, engine: FeatureEngine) -> bool:
+    """Return True if *rule* references `.`/`$` boundaries or syllable-position features."""
+    for seq in (rule.target, rule.left_env, rule.right_env):
+        for elem in seq:
+            if elem.kind == "syllable_boundary":
+                return True
+            if elem.kind == "features" and any(
+                engine.normalise_feature_name(k) in POSITIONAL_SYLLABLE_FEATURES
+                for k in elem.features
+            ):
+                return True
+    return False
 
 
 def _split_top_level_tokens(expr: str) -> list[str]:
@@ -79,6 +221,8 @@ def _parse_pattern_element(tok: str) -> PatternElement:
         return PatternElement(kind="boundary")
     if tok == "+":
         return PatternElement(kind="morpheme_boundary")
+    if tok in {".", "$"}:
+        return PatternElement(kind="syllable_boundary")
     if tok == "0":
         return PatternElement(kind="zero")
     if tok == "V":
@@ -111,6 +255,9 @@ def _parse_unbracketed_token(tok: str) -> list[PatternElement]:
         elif ch == "+":
             elems.append(PatternElement(kind="morpheme_boundary"))
             i += 1
+        elif ch in {".", "$"}:
+            elems.append(PatternElement(kind="syllable_boundary"))
+            i += 1
         elif ch in {"V", "C"}:
             repeat_star = False
             i += 1
@@ -126,7 +273,7 @@ def _parse_unbracketed_token(tok: str) -> list[PatternElement]:
             )
         else:
             j = i
-            while j < n and tok[j] not in {"#", "+", "V", "C", "*"}:
+            while j < n and tok[j] not in {"#", "+", ".", "$", "V", "C", "*"}:
                 j += 1
             chunk = tok[i:j]
             i = j
@@ -197,6 +344,19 @@ def parse_sound_rule(line: str) -> SoundRuleAST:
     if not target_elems:
         raise SoundRuleSyntaxError(f"Empty target in sound rule: {line}")
     replacement = _parse_replacement(rhs_str)
+    if replacement.kind == "features":
+        eng = get_feature_engine()
+        bad_feats = sorted(
+            eng.normalise_feature_name(k)
+            for k in replacement.features
+            if eng.normalise_feature_name(k) in POSITIONAL_SYLLABLE_FEATURES
+        )
+        if bad_feats:
+            joined = ", ".join(bad_feats)
+            raise SoundRuleSyntaxError(
+                f"Syllable-position feature(s) ({joined}) are matching conditions only and "
+                f"cannot appear on the right-hand side of '->': {line}"
+            )
 
     left_env: tuple[PatternElement, ...] = ()
     right_env: tuple[PatternElement, ...] = ()
@@ -272,6 +432,7 @@ def _match_single_element(
     elem: PatternElement,
     stressed_indices: set[int],
     engine: FeatureEngine,
+    syl_analysis: SyllableAnalysis | None = None,
 ) -> bool:
     if idx < 0 or idx >= len(phones):
         return False
@@ -303,6 +464,21 @@ def _match_single_element(
             if norm_k == "stress":
                 if (idx in stressed_indices) != expected:
                     return False
+            elif norm_k in POSITIONAL_SYLLABLE_FEATURES:
+                if syl_analysis is None:
+                    return False
+                if norm_k == "onset":
+                    actual = idx in syl_analysis.onset_indices
+                elif norm_k == "coda":
+                    actual = idx in syl_analysis.coda_indices
+                elif norm_k == "nucleus":
+                    actual = idx in syl_analysis.nucleus_indices
+                elif norm_k == "open":
+                    actual = idx in syl_analysis.open_syllable_indices
+                else:  # "closed"
+                    actual = idx in syl_analysis.closed_syllable_indices
+                if actual != expected:
+                    return False
             else:
                 if not engine.matches(phone, {norm_k: expected}):
                     return False
@@ -318,6 +494,7 @@ def _match_pattern_forward(
     stressed_indices: set[int],
     engine: FeatureEngine,
     boundary_set: frozenset[int] = frozenset(),
+    syl_analysis: SyllableAnalysis | None = None,
 ) -> list[int]:
     if pat_idx == len(pattern):
         return [pos]
@@ -325,13 +502,19 @@ def _match_pattern_forward(
     if elem.kind == "boundary":
         if pos == len(phones):
             return _match_pattern_forward(
-                phones, pos, pattern, pat_idx + 1, stressed_indices, engine, boundary_set
+                phones, pos, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis
             )
         return []
     if elem.kind == "morpheme_boundary":
         if pos in boundary_set or pos == len(phones):
             return _match_pattern_forward(
-                phones, pos, pattern, pat_idx + 1, stressed_indices, engine, boundary_set
+                phones, pos, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis
+            )
+        return []
+    if elem.kind == "syllable_boundary":
+        if (syl_analysis is not None and pos in syl_analysis.boundaries) or pos == len(phones):
+            return _match_pattern_forward(
+                phones, pos, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis
             )
         return []
     if elem.repeat_star:
@@ -339,22 +522,22 @@ def _match_pattern_forward(
         cur = pos
         ends.extend(
             _match_pattern_forward(
-                phones, cur, pattern, pat_idx + 1, stressed_indices, engine, boundary_set
+                phones, cur, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis
             )
         )
         while cur < len(phones) and _match_single_element(
-            phones, cur, elem, stressed_indices, engine
+            phones, cur, elem, stressed_indices, engine, syl_analysis
         ):
             cur += 1
             ends.extend(
                 _match_pattern_forward(
-                    phones, cur, pattern, pat_idx + 1, stressed_indices, engine, boundary_set
+                    phones, cur, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis
                 )
             )
         return ends
-    if _match_single_element(phones, pos, elem, stressed_indices, engine):
+    if _match_single_element(phones, pos, elem, stressed_indices, engine, syl_analysis):
         return _match_pattern_forward(
-            phones, pos + 1, pattern, pat_idx + 1, stressed_indices, engine, boundary_set
+            phones, pos + 1, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis
         )
     return []
 
@@ -367,6 +550,7 @@ def _match_pattern_backward(
     stressed_indices: set[int],
     engine: FeatureEngine,
     boundary_set: frozenset[int] = frozenset(),
+    syl_analysis: SyllableAnalysis | None = None,
 ) -> bool:
     if pat_idx < 0:
         return True
@@ -374,31 +558,39 @@ def _match_pattern_backward(
     if elem.kind == "boundary":
         if pos == 0:
             return _match_pattern_backward(
-                phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set
+                phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis
             )
         return False
     if elem.kind == "morpheme_boundary":
         if pos in boundary_set or pos == 0:
             return _match_pattern_backward(
-                phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set
+                phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis
+            )
+        return False
+    if elem.kind == "syllable_boundary":
+        if (syl_analysis is not None and pos in syl_analysis.boundaries) or pos == 0:
+            return _match_pattern_backward(
+                phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis
             )
         return False
     if elem.repeat_star:
         if _match_pattern_backward(
-            phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set
+            phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis
         ):
             return True
         cur = pos
-        while cur > 0 and _match_single_element(phones, cur - 1, elem, stressed_indices, engine):
+        while cur > 0 and _match_single_element(
+            phones, cur - 1, elem, stressed_indices, engine, syl_analysis
+        ):
             cur -= 1
             if _match_pattern_backward(
-                phones, cur, pattern, pat_idx - 1, stressed_indices, engine, boundary_set
+                phones, cur, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis
             ):
                 return True
         return False
-    if pos > 0 and _match_single_element(phones, pos - 1, elem, stressed_indices, engine):
+    if pos > 0 and _match_single_element(phones, pos - 1, elem, stressed_indices, engine, syl_analysis):
         return _match_pattern_backward(
-            phones, pos - 1, pattern, pat_idx - 1, stressed_indices, engine, boundary_set
+            phones, pos - 1, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis
         )
     return False
 
@@ -410,6 +602,7 @@ def apply_sound_rule_to_phones_with_boundaries(
     engine: FeatureEngine | None = None,
     morpheme_boundaries: list[int] | None = None,
     prefix_len: int = 0,
+    phonotactics: PhonotacticsProfile | None = None,
 ) -> tuple[list[str], list[int], int]:
     """Apply a SoundRuleAST while remapping internal morpheme boundary indices and prefix length."""
     eng = engine or get_feature_engine()
@@ -419,22 +612,28 @@ def apply_sound_rule_to_phones_with_boundaries(
         return list(phones), [], 0
 
     stressed = compute_stressed_vowel_indices(phones, stress_rule, eng)
+    syl_analysis = (
+        syllabify_phones(phones, eng, phonotactics) if rule_uses_syllable_info(rule, eng) else None
+    )
     old_to_new: dict[int, int] = {}
 
     if len(rule.target) == 1 and rule.target[0].kind == "zero":
         if rule.replacement.kind == "zero":
             return list(phones), [b for b in in_bnds if 0 < b < len(phones)], prefix_len
         right_starts_boundary = bool(
-            rule.right_env and rule.right_env[0].kind == "morpheme_boundary"
+            rule.right_env
+            and rule.right_env[0].kind in {"morpheme_boundary", "syllable_boundary"}
         )
         out: list[str] = []
         i = 0
         while i <= len(phones):
             left_ok = _match_pattern_backward(
-                phones, i, rule.left_env, len(rule.left_env) - 1, stressed, eng, bset
+                phones, i, rule.left_env, len(rule.left_env) - 1, stressed, eng, bset, syl_analysis
             )
             right_ok = bool(
-                _match_pattern_forward(phones, i, rule.right_env, 0, stressed, eng, bset)
+                _match_pattern_forward(
+                    phones, i, rule.right_env, 0, stressed, eng, bset, syl_analysis
+                )
             )
             if not right_starts_boundary:
                 old_to_new[i] = len(out)
@@ -456,14 +655,16 @@ def apply_sound_rule_to_phones_with_boundaries(
     n = len(phones)
     while i < n:
         old_to_new[i] = len(out_phones)
-        ends = _match_pattern_forward(phones, i, rule.target, 0, stressed, eng, bset)
+        ends = _match_pattern_forward(phones, i, rule.target, 0, stressed, eng, bset, syl_analysis)
         matched_end: int | None = None
         for end_pos in ends:
             left_ok = _match_pattern_backward(
-                phones, i, rule.left_env, len(rule.left_env) - 1, stressed, eng, bset
+                phones, i, rule.left_env, len(rule.left_env) - 1, stressed, eng, bset, syl_analysis
             )
             right_ok = bool(
-                _match_pattern_forward(phones, end_pos, rule.right_env, 0, stressed, eng, bset)
+                _match_pattern_forward(
+                    phones, end_pos, rule.right_env, 0, stressed, eng, bset, syl_analysis
+                )
             )
             if left_ok and right_ok:
                 matched_end = end_pos
@@ -499,7 +700,10 @@ def apply_sound_rule_to_phones(
     rule: SoundRuleAST,
     stress_rule: str = "penultimate",
     engine: FeatureEngine | None = None,
+    phonotactics: PhonotacticsProfile | None = None,
 ) -> list[str]:
     """Apply a single SoundRuleAST left-to-right to an IPA phone list."""
-    out, _, _ = apply_sound_rule_to_phones_with_boundaries(phones, rule, stress_rule, engine)
+    out, _, _ = apply_sound_rule_to_phones_with_boundaries(
+        phones, rule, stress_rule, engine, phonotactics=phonotactics
+    )
     return out

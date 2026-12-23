@@ -97,6 +97,14 @@ _FEATURE_ALIASES: dict[str, str] = {
     "tap": "tap",
     "stress": "stress",
     "stressed": "stress",
+    "onset": "onset",
+    "coda": "coda",
+    "nucleus": "nucleus",
+    "nuc": "nucleus",
+    "open": "open",
+    "open_syllable": "open",
+    "closed": "closed",
+    "closed_syllable": "closed",
 }
 
 _DEFAULT_IPA_TO_ORTHO: dict[str, str] = {
@@ -767,11 +775,24 @@ class FeatureEngine:
                 if len(norm_muts) == 1:
                     return self.compose_phone(base, target_flags, target_stress)
 
-        # If only suprasegmentals changed, return immediately
+        # If only suprasegmentals (or positional-only conditions) changed, return immediately
         non_supra = {
             k: v
             for k, v in norm_muts.items()
-            if k not in {"long", "nasalised", "palatalised", "labialised", "ejective", "stress"}
+            if k
+            not in {
+                "long",
+                "nasalised",
+                "palatalised",
+                "labialised",
+                "ejective",
+                "stress",
+                "onset",
+                "coda",
+                "nucleus",
+                "open",
+                "closed",
+            }
         }
         if not non_supra or (set(non_supra.keys()) == {"sg"} and not non_supra["sg"] and had_h):
             out = self.compose_phone(base, target_flags, target_stress)
