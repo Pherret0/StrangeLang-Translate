@@ -206,6 +206,8 @@ class PhonotacticsProfile(BaseModel):
     disallowed_codas: list[str] = Field(default_factory=list)
     allowed_onset_clusters: list[list[str]] = Field(default_factory=list)
     allowed_coda_clusters: list[list[str]] = Field(default_factory=list)
+    forbidden_onset_clusters: list[list[str]] = Field(default_factory=list)
+    forbidden_coda_clusters: list[list[str]] = Field(default_factory=list)
     forbidden_clusters: list[list[str]] = Field(default_factory=list)
     allow_vowel_hiatus: bool | None = None
 
@@ -259,6 +261,7 @@ class PhonotacticsProfile(BaseModel):
             and self.can_be_onset(b1_clean)
             and self.can_be_onset(b2_clean)
             and (not self.allowed_onset_clusters or [b1_clean, b2_clean] in self.allowed_onset_clusters)
+            and [b1_clean, b2_clean] not in self.forbidden_onset_clusters
         ):
             return True
         if (
@@ -266,6 +269,7 @@ class PhonotacticsProfile(BaseModel):
             and self.can_be_coda(b1_clean)
             and self.can_be_coda(b2_clean)
             and (not self.allowed_coda_clusters or [b1_clean, b2_clean] in self.allowed_coda_clusters)
+            and [b1_clean, b2_clean] not in self.forbidden_coda_clusters
         ):
             return True
         return False
@@ -281,6 +285,8 @@ class PhonotacticsProfile(BaseModel):
             tuple(self.disallowed_codas),
             tuple(tuple(x) for x in self.allowed_onset_clusters),
             tuple(tuple(x) for x in self.allowed_coda_clusters),
+            tuple(tuple(x) for x in self.forbidden_onset_clusters),
+            tuple(tuple(x) for x in self.forbidden_coda_clusters),
             tuple(tuple(x) for x in self.forbidden_clusters),
             self.allow_vowel_hiatus,
         )
@@ -297,6 +303,8 @@ class PhonotacticsProfile(BaseModel):
                 bool(self.disallowed_codas),
                 bool(self.allowed_onset_clusters),
                 bool(self.allowed_coda_clusters),
+                bool(self.forbidden_onset_clusters),
+                bool(self.forbidden_coda_clusters),
                 bool(self.forbidden_clusters),
                 self.allow_vowel_hiatus is False,
             ]
@@ -312,6 +320,13 @@ class PhonotacticsProfile(BaseModel):
             for k in range(len(cleaned) - 1):
                 if [cleaned[k], cleaned[k + 1]] not in self.allowed_coda_clusters:
                     return False
+        if len(cleaned) >= 2 and self.forbidden_coda_clusters:
+            for k in range(len(cleaned) - 1):
+                if (
+                    [cleaned[k], cleaned[k + 1]] in self.forbidden_coda_clusters
+                    or [run[k], run[k + 1]] in self.forbidden_coda_clusters
+                ):
+                    return False
         return True
 
     def _onset_ok(self, run: list[str], engine: FeatureEngine) -> bool:
@@ -323,6 +338,13 @@ class PhonotacticsProfile(BaseModel):
         if len(cleaned) >= 2 and self.allowed_onset_clusters:
             for k in range(len(cleaned) - 1):
                 if [cleaned[k], cleaned[k + 1]] not in self.allowed_onset_clusters:
+                    return False
+        if len(cleaned) >= 2 and self.forbidden_onset_clusters:
+            for k in range(len(cleaned) - 1):
+                if (
+                    [cleaned[k], cleaned[k + 1]] in self.forbidden_onset_clusters
+                    or [run[k], run[k + 1]] in self.forbidden_onset_clusters
+                ):
                     return False
         return True
 
@@ -520,6 +542,11 @@ class PhonotacticsProfile(BaseModel):
                 rel.max_onset = len(onset)
             if len(onset) == 2 and rel.allowed_onset_clusters and onset not in rel.allowed_onset_clusters:
                 rel.allowed_onset_clusters.append(onset)
+            if len(onset) >= 2 and rel.forbidden_onset_clusters:
+                bad_onsets = {[onset[j], onset[j + 1]][0] + "\0" + onset[j + 1] for j in range(len(onset) - 1)}
+                rel.forbidden_onset_clusters = [
+                    x for x in rel.forbidden_onset_clusters if f"{x[0]}\0{x[1]}" not in bad_onsets
+                ]
 
             coda = cleaned[v_idxs[-1] + 1 :]
             for c in coda:
@@ -531,6 +558,11 @@ class PhonotacticsProfile(BaseModel):
                 rel.max_coda = len(coda)
             if len(coda) == 2 and rel.allowed_coda_clusters and coda not in rel.allowed_coda_clusters:
                 rel.allowed_coda_clusters.append(coda)
+            if len(coda) >= 2 and rel.forbidden_coda_clusters:
+                bad_codas = {f"{coda[j]}\0{coda[j + 1]}" for j in range(len(coda) - 1)}
+                rel.forbidden_coda_clusters = [
+                    x for x in rel.forbidden_coda_clusters if f"{x[0]}\0{x[1]}" not in bad_codas
+                ]
 
             for k in range(len(v_idxs) - 1):
                 run_raw = phones[v_idxs[k] + 1 : v_idxs[k + 1]]
@@ -583,6 +615,12 @@ class PhonotacticsProfile(BaseModel):
             parts.append(f"disallow_coda=[{', '.join(rel.disallowed_codas)}]")
         if rel.allowed_codas != self.allowed_codas:
             parts.append(f"allow_coda=[{', '.join(rel.allowed_codas)}]")
+        if rel.forbidden_onset_clusters != self.forbidden_onset_clusters:
+            fo_str = ", ".join(f"{a}+{b}" for a, b in rel.forbidden_onset_clusters)
+            parts.append(f"forbid_onset=[{fo_str}]")
+        if rel.forbidden_coda_clusters != self.forbidden_coda_clusters:
+            fc_str = ", ".join(f"{a}+{b}" for a, b in rel.forbidden_coda_clusters)
+            parts.append(f"forbid_coda=[{fc_str}]")
         if rel.forbidden_clusters != self.forbidden_clusters:
             f_str = ", ".join(f"{a}+{b}" for a, b in rel.forbidden_clusters)
             parts.append(f"forbid=[{f_str}]")
