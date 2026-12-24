@@ -251,6 +251,17 @@ _DEFAULT_IPA_TO_ORTHO: dict[str, str] = {
     "ɐ": "u",
     "ɯ": "u",
     "ɨ": "i",
+    "ʡ": "q",
+    "ʜ": "h",
+    "ʢ": "c",
+    "ɺ": "l",
+    "ɫ": "l",
+    "ᶑ": "d",
+    "‼": "q",
+    "k͡p": "kp",
+    "g͡b": "gb",
+    "ŋ͡m": "nm",
+    "ɧ": "sj",
 }
 
 _DEFAULT_ORTHO_TO_IPA: list[tuple[str, str]] = [

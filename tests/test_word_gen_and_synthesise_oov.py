@@ -192,3 +192,59 @@ def test_synthesise_oov_mode_creates_cognates_and_respects_loan_priority() -> No
     )
     assert out_loan.oov_records[0].was_borrowed is True
     assert out_loan.oov_records[0].donor_ipa == ["b", "o", "m", "a"]
+
+
+def test_expanded_ipa_segments_and_trial_paucal_disambiguation() -> None:
+    from strangelang_translate.orthography.adaptive import resolve_orthography
+    from strangelang_translate.translation.disambiguation import AsymmetryDetector
+
+    eng = get_feature_engine()
+    new_segs = ["ʡ", "ʜ", "ʢ", "ɺ", "ɫ", "ᶑ", "‼", "k͡p", "g͡b", "ŋ͡m", "ɧ"]
+    for sym in new_segs:
+        assert sym in eng._table, f"Missing IPA segment {sym!r} in FeatureEngine"
+
+    ph = PhonologyConfig(
+        vowels=["a", "e", "i", "o", "u"],
+        consonants=["p", "t", "k", "m", "n", "s", "l", *new_segs],
+    )
+    resolved = resolve_orthography(ph, engine=eng)
+    for sym in new_segs:
+        assert sym in resolved.phoneme_map and resolved.phoneme_map[sym]
+    # Strict collision avoidance: every mapped consonant in the inventory is distinct
+    graphemes = [resolved.phoneme_map[c] for c in ph.consonants]
+    assert len(graphemes) == len(set(graphemes))
+
+    # Trial and Paucal 2nd-person pronoun asymmetry prompts
+    target = LanguageState(
+        metadata=LanguageMetadata(node_id="trpau", name="TrialPaucalTest"),
+        phonology=PhonologyConfig(vowels=["a", "i", "u"], consonants=["p", "t", "k", "m", "n"]),
+        lexicon={
+            "p_2sg": Lexeme(lexeme_id="p_2sg", ipa=["t", "a"], pos="PRON", concepts=["you|PRON"], inherent_features={"Person": "2", "Number": "Sing"}),
+            "p_2du": Lexeme(lexeme_id="p_2du", ipa=["t", "i"], pos="PRON", concepts=["you|PRON"], inherent_features={"Person": "2", "Number": "Dual"}),
+            "p_2tr": Lexeme(lexeme_id="p_2tr", ipa=["t", "u"], pos="PRON", concepts=["you|PRON"], inherent_features={"Person": "2", "Number": "Trial"}),
+            "p_2pau": Lexeme(lexeme_id="p_2pau", ipa=["p", "a"], pos="PRON", concepts=["you|PRON"], inherent_features={"Person": "2", "Number": "Paucal"}),
+            "p_2pl": Lexeme(lexeme_id="p_2pl", ipa=["k", "a"], pos="PRON", concepts=["you|PRON"], inherent_features={"Person": "2", "Number": "Plur"}),
+        },
+    )
+    ir = SentenceIR(
+        raw_text="You spoke.",
+        root_id=1,
+        tokens=[
+            TokenIR(
+                token_id=1,
+                concept_id="you|PRON",
+                source_span="You",
+                pos="PRON",
+                head_id=2,
+                dep_rel="nsubj",
+                features={"Person": "2"},
+                underspecified_features=["Number"],
+            ),
+        ],
+    )
+    prompts = AsymmetryDetector.detect_for_conlang(ir, target)
+    assert len(prompts) == 1
+    opt_ids = [o.option_id for o in prompts[0].options]
+    assert opt_ids == ["Number=Sing", "Number=Dual", "Number=Trial", "Number=Paucal", "Number=Plur"]
+    assert any("you three" in o.label for o in prompts[0].options)
+    assert any("you few" in o.label for o in prompts[0].options)

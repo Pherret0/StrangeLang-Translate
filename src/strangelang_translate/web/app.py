@@ -192,7 +192,9 @@ def create_app(
                         _load_spacy_cached,
                     )
 
-                    _load_spacy_cached(cfg.spacy_model, cfg.trf_backend)
+                    _nlp, _backend, _lock = _load_spacy_cached(cfg.spacy_model, cfg.trf_backend)
+                    with _lock:
+                        _nlp("The dog runs.")
                 except Exception as exc:
                     logging.getLogger("strangelang_translate.web").info(
                         "Background parser pre-warm skipped for '%s': %s",

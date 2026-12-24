@@ -193,10 +193,14 @@ class AsymmetryDetector:
                 if len(pron_2_numbers) > 1 and "Number" in tok.underspecified_features:
                     pid = f"tok_{tok.token_id}:asymmetry:Number"
                     if pid not in tags:
-                        ordered = [n for n in ("Sing", "Dual", "Plur") if n in pron_2_numbers]
+                        ordered = [
+                            n for n in ("Sing", "Dual", "Trial", "Paucal", "Plur") if n in pron_2_numbers
+                        ]
                         labels = {
                             "Sing": ("Number=Sing", "Singular 'you' (2SG, one addressee)"),
                             "Dual": ("Number=Dual", "Dual 'you two' (2DU, two addressees)"),
+                            "Trial": ("Number=Trial", "Trial 'you three' (2TR, three addressees)"),
+                            "Paucal": ("Number=Paucal", "Paucal 'you few' (2PAU, a few addressees)"),
                             "Plur": ("Number=Plur", "Plural 'you all' (2PL, multiple addressees)"),
                         }
                         opts = [

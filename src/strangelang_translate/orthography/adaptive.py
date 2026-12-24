@@ -207,8 +207,10 @@ _LATIN_ANCHOR: dict[str, str] = {
     "ʙ": "b", "r": "r", "ʀ": "r", "ⱱ": "v", "ɾ": "r", "ɽ": "r",
     "ʋ": "v", "ɹ": "r", "ɻ": "r", "j": "j", "ɰ": "w",
     "l": "l", "ɭ": "l", "ʎ": "l", "ʟ": "l", "w": "w", "ɥ": "w",
-    "ɓ": "b", "ɗ": "d", "ʄ": "j", "ɠ": "g", "ʛ": "q",
-    "ʘ": "p", "ǀ": "c", "ǃ": "q", "ǂ": "t", "ǁ": "x",
+    "ɓ": "b", "ɗ": "d", "ᶑ": "d", "ʄ": "j", "ɠ": "g", "ʛ": "q",
+    "ʘ": "p", "ǀ": "c", "ǃ": "q", "ǂ": "t", "‼": "q", "ǁ": "x",
+    "ʡ": "q", "ʜ": "h", "ʢ": "c", "ɺ": "l", "ɫ": "l",
+    "k͡p": "k", "g͡b": "g", "ŋ͡m": "m", "ɧ": "s",
     "a": "a", "ɑ": "a", "ɐ": "a", "æ": "a", "ʌ": "a",
     "e": "e", "ɛ": "e", "ə": "e", "ɜ": "e", "ɘ": "e",
     "i": "i", "ɪ": "i", "ɨ": "i",
@@ -1250,10 +1252,11 @@ def resolve_orthography(
             }
         _assign_family("ʕ", cands_ph, "voiced pharyngeal fricative")
 
-    # Implosives {ɓ, ɗ, ʄ, ɠ, ʛ}: Option A uniform bare -> digraph -> circumflex -> caron -> stroked (đ) -> macron
+    # Implosives {ɓ, ɗ, ᶑ, ʄ, ɠ, ʛ}: Option A uniform bare -> digraph -> circumflex -> caron -> stroked (đ) -> macron
     for imp, plain, dig, diac_seq in (
         ("ɓ", "b", "bh", ["b̂", "b̌", "ƀ", "b̄"]),
         ("ɗ", "d", "dh", ["d̂", "ď", "đ", "d̄"]),
+        ("ᶑ", "d", "dh", ["ḍ", "ď", "đ", "d̄"]),
         ("ʄ", "j", "jh", ["ĵ", "ǰ", "ɉ", "j̄"]),
         ("ɠ", "g", "gh", ["ĝ", "ǧ", "ǥ", "ḡ"]),
         ("ʛ", "q", "qh", ["q̂", "q̌", "q̄", "q̱"]),
@@ -1293,7 +1296,7 @@ def resolve_orthography(
         if asp_uses_apos
         else set()
     )
-    for clk, base in (("ǀ", "c"), ("ǃ", "q"), ("ǁ", "x"), ("ǂ", "t"), ("ʘ", "p")):
+    for clk, base in (("ǀ", "c"), ("ǃ", "q"), ("ǁ", "x"), ("ǂ", "t"), ("ʘ", "p"), ("‼", "q")):
         if clk in bc_set and clk not in assigned:
             bare_ok = base not in reserved_single_letters and base not in bc_set
             apos_ok = not has_contrastive_ejectives and base not in asp_apos_bases
@@ -1318,6 +1321,96 @@ def resolve_orthography(
             else {"readable": ["hh", "ĥ", "ḣ", "ɦ"], "diacritic_compact": ["ĥ", "ḣ", "ɦ"], "ascii_only": ["hh", "hx", "hv"]}
         )
         _assign_family("ɦ", cands, "breathy glottal")
+
+    # Extended epiglottal, lateral, co-articulated & simultaneous fricative segments
+    _q_free = "q" not in bc_set and "q" not in reserved_single_letters
+    _h_free = "h" not in bc_set
+    _l_free = "l" not in bc_set
+    for sym, cands, label in (
+        (
+            "ʡ",
+            {
+                "readable": (["q"] if _q_free else []) + ["qh", "q̇", "q̣", "q̂", "q̌", "q̄", "q̱"],
+                "diacritic_compact": (["q"] if _q_free else []) + ["q̇", "q̣", "q̂", "q̌", "q̄", "q̱"],
+                "ascii_only": (["q"] if _q_free else []) + ["qh", "qq", "qx"],
+            },
+            "epiglottal plosive",
+        ),
+        (
+            "ʜ",
+            {
+                "readable": (["h"] if _h_free else []) + ["hh", "ḥ", "ḫ", "ḧ", "ȟ", "h̄", "ẖ"],
+                "diacritic_compact": (["h"] if _h_free else []) + ["ḥ", "ḫ", "ḧ", "ȟ", "h̄", "ẖ"],
+                "ascii_only": (["h"] if _h_free else []) + ["hh", "hx", "hq", "hv"],
+            },
+            "voiceless epiglottal fricative",
+        ),
+        (
+            "ʢ",
+            {
+                "readable": ["gh", "ğ", "ġ", "g̣", "ǧ", "ḡ", "g̱", "č", "c̣"],
+                "diacritic_compact": ["ğ", "ġ", "g̣", "ǧ", "ḡ", "g̱", "č", "c̣"],
+                "ascii_only": ["gh", "gq", "gx", "cq"],
+            },
+            "voiced epiglottal fricative",
+        ),
+        (
+            "ɺ",
+            {
+                "readable": (["l"] if _l_free else []) + ["rl", "lr", "ĺ", "ľ", "ļ", "ľ", "l̇", "l̄", "ř", "ṛ"],
+                "diacritic_compact": (["l"] if _l_free else []) + ["ĺ", "ľ", "ļ", "ľ", "l̇", "l̄", "ř", "ṛ"],
+                "ascii_only": (["l"] if _l_free else []) + ["rl", "lr", "lx", "lq"],
+            },
+            "alveolar lateral flap",
+        ),
+        (
+            "ɫ",
+            {
+                "readable": (["l"] if _l_free else []) + ["ł", "lh", "ḷ", "l̄", "ḻ", "l̂", "l̃", "ľ"],
+                "diacritic_compact": (["l"] if _l_free else []) + ["ł", "ḷ", "l̄", "ḻ", "l̂", "l̃", "ľ"],
+                "ascii_only": (["l"] if _l_free else []) + ["lw", "lh", "lx", "lq"],
+            },
+            "velarised alveolar lateral",
+        ),
+        (
+            "ɧ",
+            {
+                "readable": ["sj", "sh", "ŝ", "ş", "ṣ", "s̃", "s̄", "s̱", "x̌", "x̣"],
+                "diacritic_compact": ["ŝ", "ş", "ṣ", "s̃", "s̄", "s̱", "x̌", "x̣"],
+                "ascii_only": ["sj", "sx", "sq", "xq"],
+            },
+            "voiceless palatal-velar fricative",
+        ),
+        (
+            "k͡p",
+            {
+                "readable": ["kp", "ǩ", "ķ", "ḳ", "k̄", "ḵ", "p̌", "p̣"],
+                "diacritic_compact": ["ǩ", "ķ", "ḳ", "k̄", "ḵ", "p̌", "p̣"],
+                "ascii_only": ["kp", "kx", "kq", "px"],
+            },
+            "voiceless labial-velar plosive",
+        ),
+        (
+            "g͡b",
+            {
+                "readable": ["gb", "ǧ", "ģ", "g̣", "ḡ", "g̱", "b̌", "ḅ"],
+                "diacritic_compact": ["ǧ", "ģ", "g̣", "ḡ", "g̱", "b̌", "ḅ"],
+                "ascii_only": ["gb", "gx", "gq", "bx"],
+            },
+            "voiced labial-velar plosive",
+        ),
+        (
+            "ŋ͡m",
+            {
+                "readable": ["nm", "ngm", "m̌", "ṁ", "ṃ", "m̄", "m̱", "n̄", "ṉ"],
+                "diacritic_compact": ["m̌", "ṁ", "ṃ", "m̄", "m̱", "n̄", "ṉ"],
+                "ascii_only": ["nm", "mx", "mq", "nx"],
+            },
+            "labial-velar nasal",
+        ),
+    ):
+        if sym in bc_set and sym not in assigned:
+            _assign_family(sym, cands, label)
 
     # Any remaining exotic consonants
     for c in base_consonants:
