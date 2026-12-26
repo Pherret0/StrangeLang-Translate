@@ -338,6 +338,7 @@ def create_app(
             enable_extipa=cur_settings.enable_extipa if cur_settings is not None else False,
             enable_para_ipa=cur_settings.enable_para_ipa if cur_settings is not None else False,
             show_rare_typology=cur_settings.show_rare_typology if cur_settings is not None else False,
+            enable_xsampa_input=cur_settings.enable_xsampa_input if cur_settings is not None else False,
         )
 
     @app.get("/api/metrics")
@@ -682,6 +683,8 @@ def create_app(
             settings.enable_para_ipa = req.enable_para_ipa
         if req.show_rare_typology is not None:
             settings.show_rare_typology = req.show_rare_typology
+        if req.enable_xsampa_input is not None:
+            settings.enable_xsampa_input = req.enable_xsampa_input
         save_desktop_settings(settings)
         return JSONResponse(
             {
@@ -693,6 +696,7 @@ def create_app(
                 "enable_extipa": settings.enable_extipa,
                 "enable_para_ipa": settings.enable_para_ipa,
                 "show_rare_typology": settings.show_rare_typology,
+                "enable_xsampa_input": settings.enable_xsampa_input,
             }
         )
 

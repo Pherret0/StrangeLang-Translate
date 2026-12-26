@@ -128,6 +128,7 @@ _CASE_PREP: dict[str, str] = {
     "Caus": "because of",
     "Purp": "for",
     "Mal": "against",
+    "Avrs": "for fear of",
 }
 
 _REFLEXIVE_BY_PERS_NUM: dict[tuple[str, str], str] = {
@@ -403,7 +404,7 @@ class EnglishRealiser:
         src_lex = _lookup_hint_lexeme(tok, source_state)
         base_surface = src_lex.en_surface if (src_lex and src_lex.en_surface) else lemma
         num = tok.features.get("Number", "Sing")
-        if tok.pos == "NOUN" and num in {"Plur", "Dual", "Trial", "Paucal"}:
+        if tok.pos == "NOUN" and num in {"Plur", "Dual", "Trial", "Quadral", "Paucal", "GrPaucal"}:
             if src_lex and src_lex.en_plural:
                 noun_word = src_lex.en_plural
             else:
@@ -446,8 +447,12 @@ class EnglishRealiser:
             np_core = ["two"] + adj_words + comp_words + [noun_word]
         elif tok.pos == "NOUN" and num == "Trial":
             np_core = ["three"] + adj_words + comp_words + [noun_word]
+        elif tok.pos == "NOUN" and num == "Quadral":
+            np_core = ["four"] + adj_words + comp_words + [noun_word]
         elif tok.pos == "NOUN" and num == "Paucal":
             np_core = ["few"] + adj_words + comp_words + [noun_word]
+        elif tok.pos == "NOUN" and num == "GrPaucal":
+            np_core = ["several"] + adj_words + comp_words + [noun_word]
         elif tok.pos == "NOUN" and num == "Distr":
             np_core = ["each"] + adj_words + comp_words + [noun_word]
         elif tok.pos == "NOUN" and num == "Assoc":
@@ -456,6 +461,12 @@ class EnglishRealiser:
             np_core = adj_words + comp_words + [noun_word]
         else:
             np_core = adj_words + comp_words + [noun_word]
+        # Nominal Tense (E3-2)
+        nom_tense = tok.features.get("NomTense")
+        if nom_tense == "Past":
+            np_core = ["former"] + np_core
+        elif nom_tense == "Fut":
+            np_core = ["future"] + np_core
         pron_poss_words: list[str] = []
         nom_poss_words: list[str] = []
         for p in poss:

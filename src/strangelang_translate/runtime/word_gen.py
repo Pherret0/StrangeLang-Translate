@@ -749,7 +749,11 @@ def generate_syllable(
             if not v_pool_set or head_v in v_pool_set or any(v.startswith(head_v) for v in v_pool):
                 d_w = float(overrides.get(dp, 0.45 * 2.0))
                 w_v_pool.append((dp, max(0.05, d_w)))
-    nuc = _weighted_choice(rng, w_v_pool)
+    if pt.allow_obstruent_nuclei and cons and rng.random() < 0.25:
+        obstr_pool = [c for c in cons if eng.matches(c, {"cont": True}) or eng.matches(c, {"stop": True})] or list(cons)
+        nuc = rng.choice(obstr_pool)
+    else:
+        nuc = _weighted_choice(rng, w_v_pool)
 
     # Coda selection (computed before moraic TBU tone assignment so syllable weight is known)
     max_co = max(0, 2 if pt.max_coda is None else int(pt.max_coda))

@@ -109,11 +109,24 @@ def _attach_clitic_to_item(
     before: bool,
     join: str,
     mesoclitic: bool = False,
+    endoclitic: bool = False,
 ) -> tuple[str, str, RenderedTokenEvent]:
     surf, ipa, ev = item
     sep = "" if join == "attach" else ("'" if join == "apostrophe" else ("-" if join == "hyphen" else " "))
     c_ipa_str = "".join(clitic_ipa)
-    if mesoclitic and len(surf) >= 3:
+    if endoclitic and len(surf) >= 2:
+        # Insert after first vowel (or after initial char) inside the host stem (Udi/Pashto style)
+        vowels = set("aeiouyæɛɔɪʊəɑøœ")
+        split_at = 1
+        for ci, ch in enumerate(surf.lower()):
+            if ch in vowels:
+                split_at = min(len(surf) - 1, ci + 1)
+                break
+        ipa_split = max(1, min(len(ipa) - 1, split_at)) if len(ipa) >= 2 else 1
+        new_surf = f"{surf[:split_at]}{sep}{clitic_surf}{sep}{surf[split_at:]}"
+        new_ipa = f"{ipa[:ipa_split]}={c_ipa_str}={ipa[ipa_split:]}" if len(ipa) >= 2 else f"{ipa}={c_ipa_str}"
+        new_tags = list(ev.feature_tags) + ([clitic_gloss] if clitic_gloss else [])
+    elif mesoclitic and len(surf) >= 3:
         split_at = len(surf) // 2
         new_surf = f"{surf[:split_at]}{sep}{clitic_surf}{sep}{surf[split_at:]}"
         new_ipa = f"{ipa[: max(1, len(ipa) // 2)]}={c_ipa_str}={ipa[max(1, len(ipa) // 2) :]}"
@@ -528,6 +541,17 @@ class ConlangGenerator:
         if obj is not None and not absorb_refl_obj:
             verb_features["ObjPerson"] = obj.features.get("Person", "3")
             verb_features["ObjNumber"] = obj.features.get("Number", "Sing")
+        # Tri-personal indirect object indexing (IobjPerson / IobjNumber — E3-2)
+        iobj = next(
+            (t for t in ir.children_of(root.token_id) if t.dep_rel == "iobj"),
+            None,
+        )
+        if iobj is not None and (
+            self._paradigm_has_feature(target, "VERB", "IobjPerson", iobj.features.get("Person", "3"))
+            or self._paradigm_has_feature(target, "VERB", "IobjNumber", iobj.features.get("Number", "Sing"))
+        ):
+            verb_features["IobjPerson"] = iobj.features.get("Person", "3")
+            verb_features["IobjNumber"] = iobj.features.get("Number", "Sing")
 
         # Aspect fallback Prog -> Ipfv and habitual adverb trigger -> Hab (C1-5)
         if (
@@ -630,6 +654,9 @@ class ConlangGenerator:
                 "like": ("Equ", "Sim", "Ess"),
                 "because_of": ("Caus", "Abl"),
                 "against": ("Mal", "Dat"),
+                "lest": ("Avrs", "Abl"),
+                "avoiding": ("Avrs", "Abl"),
+                "from_fear": ("Avrs", "Abl"),
             }
             if prep_low in prep_chains:
                 for cand_c in prep_chains[prep_low]:
@@ -730,6 +757,27 @@ class ConlangGenerator:
                 else:
                     s_c = _pick_first_attested_case(s_pos, ("Intr", "Abs", "Nom"))
                     o_c = "Acc"
+            elif al == "direct_inverse":
+                s_rank = _silverstein_rank(c_subj, c_subj_lex) if c_subj is not None else 0
+                o_rank = _silverstein_rank(c_obj, c_obj_lex) if c_obj is not None else 0
+                if is_tr:
+                    c_vf["Direction"] = "Dir" if s_rank >= o_rank else "Inv"
+                s_c = _pick_first_attested_case(s_pos, ("Nom", "Abs"))
+                o_c = _pick_first_attested_case(o_pos, ("Abs", "Nom"))
+            elif al == "marked_nominative":
+                s_c = _pick_first_attested_case(s_pos, ("Nom", "Erg"))
+                o_c = _pick_first_attested_case(o_pos, ("Abs", "Acc", "Nom"))
+            elif al == "double_oblique":
+                is_past_perf = (
+                    c_vf.get("Tense") in {"Past", "RemPast"}
+                    or c_vf.get("Aspect") in {"Perf", "Prf"}
+                )
+                if is_tr and is_past_perf:
+                    s_c = _pick_first_attested_case(s_pos, ("Acc", "Obl", "Erg"))
+                    o_c = _pick_first_attested_case(o_pos, ("Acc", "Obl"))
+                else:
+                    s_c = "Nom"
+                    o_c = "Acc"
             elif al == "symmetrical_voice":
                 obj_is_def = c_obj is not None and c_obj.features.get("Definiteness") == "Def"
                 if obj_is_def or c_vf.get("Voice") in {"Pass", "PV"}:
@@ -785,6 +833,7 @@ class ConlangGenerator:
             "Causal": "Caus",
             "Purposive": "Purp",
             "Malefactive": "Mal",
+            "Aversive": "Avrs",
         }
         _role_fallback_adp: dict[str, tuple[str, ...]] = {
             "Beneficiary": ("Recipient",),
@@ -930,6 +979,38 @@ class ConlangGenerator:
                     or any(c.concept_id.split("|", 1)[0].lower() in {"few", "several"} for c in (*mods, *explicit_dets))
                 ):
                     tok_feats["Number"] = "Paucal"
+                elif self._paradigm_has_feature(target, "NOUN", "Number", "Quadral") and (
+                    any(c.concept_id in {"four|NUM", "4|NUM"} for c in nummods)
+                ):
+                    tok_feats["Number"] = "Quadral"
+                elif self._paradigm_has_feature(target, "NOUN", "Number", "GrPaucal") and (
+                    any(c.concept_id.split("|", 1)[0].lower() in {"several", "many"} for c in (*mods, *explicit_dets))
+                ):
+                    tok_feats["Number"] = "GrPaucal"
+
+                # Kiowa-Tanoan Inverse Number (E3-2)
+                if self._paradigm_has_feature(target, "NOUN", "Number", "Inverse"):
+                    cand_lx_inv = self._resolve_lexeme(tok, dict(tok_feats), target)
+                    if cand_lx_inv is not None:
+                        def_num = cand_lx_inv.inherent_features.get("DefaultNumber", "Sing")
+                        req_num = tok_feats.get("Number", "Sing")
+                        if req_num in {"Sing", "Plur"} and req_num != def_num:
+                            tok_feats["Number"] = "Inverse"
+
+                # Nominal Tense (NomTense=Past/Fut — E3-2)
+                if mods:
+                    kept_mods: list[TokenIR] = []
+                    for m_tok in mods:
+                        m_lem = m_tok.concept_id.split("|", 1)[0].lower()
+                        if m_lem in {"former", "ex", "late"} and self._paradigm_has_feature(target, "NOUN", "NomTense", "Past"):
+                            tok_feats["NomTense"] = "Past"
+                            visited_ids.add(m_tok.token_id)
+                        elif m_lem in {"future", "prospective"} and self._paradigm_has_feature(target, "NOUN", "NomTense", "Fut"):
+                            tok_feats["NomTense"] = "Fut"
+                            visited_ids.add(m_tok.token_id)
+                        else:
+                            kept_mods.append(m_tok)
+                    mods = kept_mods
 
             if tok.dep_rel == "vocative":
                 role_case = _pick_case_for_role("Vocative", tok.pos)
@@ -1106,6 +1187,31 @@ class ConlangGenerator:
             prep_poss_items: list[tuple[str, str, RenderedTokenEvent]] = []
             for p_tok in poss:
                 p_items, p_used_prep = realize_np_parts(p_tok, "Gen", "Possessor")
+                # Suffixaufnahme: stack head noun's outer Case suffix onto genitive possessor (E3-2)
+                if target.syntax.suffixaufnahme and role_case not in {"", "Nom", "Abs", "Gen"} and p_items:
+                    p_par = target.get_paradigm(p_tok.pos, "default")
+                    if p_par is not None:
+                        outer_rules = [
+                            a for a in p_par.affixes
+                            if a.position == "suffix" and a.features.get("Case") == role_case and a.ipa
+                        ]
+                        if outer_rules:
+                            suf_ipa = outer_rules[0].ipa
+                            suf_orth = target.phonology.ipa_to_orthography(suf_ipa)
+                            last_s, last_i, last_ev = p_items[-1]
+                            new_s = f"{last_s}{suf_orth}"
+                            new_i = f"{last_i}{''.join(suf_ipa)}"
+                            p_items[-1] = (
+                                new_s,
+                                new_i,
+                                last_ev.model_copy(
+                                    update={
+                                        "surface": new_s,
+                                        "ipa": new_i,
+                                        "feature_tags": list(last_ev.feature_tags) + [role_case.upper()],
+                                    }
+                                ),
+                            )
                 if p_used_prep:
                     prep_poss_items.extend(p_items)
                 else:
@@ -1220,7 +1326,14 @@ class ConlangGenerator:
                 for rc_tok in rel_clauses:
                     if rc_tok.token_id not in visited_ids:
                         rc_items.extend(realize_clause(rc_tok, is_main=False, rel_head=tok))
-                if target.syntax.rel_clause_order == "rel_n":
+                if target.syntax.rel_clause_order == "ihrc":
+                    # Internally Headed Relative Clause: insert head noun inside the RC before final element
+                    if rc_items:
+                        ins_at = max(1, len(rc_items) - 1) if len(rc_items) > 1 else 0
+                        core_np = rc_items[:ins_at] + core_np + rc_items[ins_at:]
+                    else:
+                        core_np = core_np + rc_items
+                elif target.syntax.rel_clause_order == "rel_n":
                     core_np = rc_items + core_np
                 elif target.syntax.rel_clause_order == "n_rel":
                     core_np = core_np + rc_items
@@ -1757,6 +1870,11 @@ class ConlangGenerator:
                 local_items = c_subj_phrase + eff_obj + c_verb_phrase + c_obl_phrases + c_adv_items
                 rest_obls = []
                 rest_advs = []
+            elif order_s == "free":
+                # Non-configurational free order: topic/focus/salience-first relying on case morphology (E3-3)
+                local_items = c_obl_phrases + c_subj_phrase + eff_obj + c_verb_phrase + c_adv_items
+                rest_obls = []
+                rest_advs = []
             elif order_s == "s_aux_o_v_x":
                 if len(c_verb_phrase) >= 2:
                     aux_part = c_verb_phrase[:1]
@@ -1873,7 +1991,7 @@ class ConlangGenerator:
                         local_items[-1] = _attach_clitic_to_item(
                             local_items[-1], cl.ipa, cl_surf, cl_gl, before=False, join=cl.orthography_join
                         )
-                    elif cl.placement in {"proclitic", "enclitic", "mesoclitic"} and c_verb_phrase:
+                    elif cl.placement in {"proclitic", "enclitic", "mesoclitic", "endoclitic"} and c_verb_phrase:
                         v_id = id(c_verb_phrase[0])
                         for li_idx, li_item in enumerate(local_items):
                             if id(li_item) == v_id:
@@ -1885,6 +2003,7 @@ class ConlangGenerator:
                                     before=(cl.placement == "proclitic"),
                                     join=cl.orthography_join,
                                     mesoclitic=(cl.placement == "mesoclitic"),
+                                    endoclitic=(cl.placement == "endoclitic"),
                                 )
                                 break
 

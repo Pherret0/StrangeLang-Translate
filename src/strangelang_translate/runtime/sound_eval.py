@@ -205,7 +205,18 @@ def syllabify_phones(
     """Syllabify *phones* using Sonority-Guided Maximal Onset respecting *phonotactics*."""
     vowel_idxs = [i for i, p in enumerate(phones) if engine.matches(p, {"syl": True})]
     if not vowel_idxs:
-        return _EMPTY_SYLLABLE_ANALYSIS
+        if phonotactics is not None and phonotactics.allow_obstruent_nuclei and phones:
+            # Nuxalk/Berber-style vowelless/obstruent-nucleus syllables: pick local sonority peaks
+            son_scores = [_sonority_rank(p, engine) for p in phones]
+            peaks: list[int] = []
+            for idx, sc in enumerate(son_scores):
+                left_ok = idx == 0 or sc >= son_scores[idx - 1]
+                right_ok = idx == len(son_scores) - 1 or sc > son_scores[idx + 1]
+                if left_ok and right_ok and (not peaks or idx > peaks[-1] + 1):
+                    peaks.append(idx)
+            vowel_idxs = peaks or [len(phones) - 1]
+        else:
+            return _EMPTY_SYLLABLE_ANALYSIS
 
     # Identify adjacent non-syllabic vowel offglides (e.g. ['p', 'a', 'ɪ̯', 'k']) AND
     # declared unmarked monophonemic diphthongs (e.g. ['p', 'a', 'ɪ', 'k'] with diphthongs=['aɪ']).
@@ -330,6 +341,16 @@ def syllabify_phones(
         mora = 2 if (nuc_seg.length in {"long", "overlong"} or nuc_seg.is_diphthong or has_offglide) else 1
         if has_coda and coda_weight == "heavy":
             mora += 1
+        # Onset-sensitive weight (Pirahã / Aranda — E3-1)
+        if phonotactics is not None and phonotactics.onset_weight != "none":
+            onset_segs = [phones[idx] for idx in range(start, v_idx) if idx not in nuclei]
+            ow = phonotactics.onset_weight
+            if ow == "voiceless_heavy" and any(not engine.matches(p, {"voi": True}) for p in onset_segs):
+                mora += 1
+            elif ow == "voiced_heavy" and any(engine.matches(p, {"voi": True}) for p in onset_segs):
+                mora += 1
+            elif ow == "cluster_heavy" and len(onset_segs) >= 2:
+                mora += 1
         weights.append(mora)
 
     return SyllableAnalysis(
@@ -786,6 +807,7 @@ def compute_metrical_stress(
     foot_direction: Literal["left_to_right", "right_to_left"] = "left_to_right",
     foot_moraic: bool = False,
     extrametrical_edge: Literal["none", "final", "initial"] = "none",
+    phonotactics: PhonotacticsProfile | None = None,
 ) -> tuple[set[int], set[int]]:
     """Return ``(primary_vowel_indices, secondary_vowel_indices)`` honouring feet & extrametricality."""
     explicit_primary: set[int] = set()
@@ -816,9 +838,9 @@ def compute_metrical_stress(
 
     syl = None
     if foot_type != "none" and foot_moraic:
-        syl = syllabify_phones(phones, engine, coda_weight=coda_weight, diphthongs=diphthongs)
-    elif stress_rule == "weight_sensitive" and len(vowel_indices) >= 3:
-        syl = syllabify_phones(phones, engine, coda_weight=coda_weight, diphthongs=diphthongs)
+        syl = syllabify_phones(phones, engine, phonotactics=phonotactics, coda_weight=coda_weight, diphthongs=diphthongs)
+    elif stress_rule == "weight_sensitive" and (len(vowel_indices) >= 2 or (phonotactics is not None and phonotactics.onset_weight != "none")):
+        syl = syllabify_phones(phones, engine, phonotactics=phonotactics, coda_weight=coda_weight, diphthongs=diphthongs)
 
     visible_pos = list(range(len(vowel_indices)))
     if len(vowel_indices) >= 2:
@@ -879,6 +901,17 @@ def compute_metrical_stress(
         return {visible_vowels[-1]}, explicit_secondary
     if stress_rule == "antepenultimate":
         return {visible_vowels[-3] if len(visible_vowels) >= 3 else visible_vowels[0]}, explicit_secondary
+    if (
+        stress_rule == "weight_sensitive"
+        and syl is not None
+        and phonotactics is not None
+        and phonotactics.onset_weight != "none"
+    ):
+        best_pos = max(
+            visible_pos,
+            key=lambda k: (syl.syllable_weights[k] if k < len(syl.syllable_weights) else 1, -k),
+        )
+        return {vowel_indices[best_pos]}, explicit_secondary
     if stress_rule == "weight_sensitive" and len(visible_vowels) >= 3 and syl is not None:
         penult_pos = visible_pos[-2]
         if penult_pos < len(syl.syllable_weights) and syl.syllable_weights[penult_pos] >= 2:

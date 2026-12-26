@@ -582,6 +582,33 @@ class ConlangAnalyser:
                                 cands = c_hit
                                 stripped_clitic_feats.setdefault(wi_tok, {}).update(cl.features)
                                 break
+                    elif cl.placement == "endoclitic":
+                        token_mid = f"{sep}{cl_orth}{sep}"
+                        if token_mid in w_clean:
+                            stripped_w = w_clean.replace(token_mid, "", 1)
+                            c_hit = idx.lookup_candidates(stripped_w, source)
+                            if c_hit:
+                                cands = c_hit
+                                stripped_clitic_feats.setdefault(wi_tok, {}).update(cl.features)
+                                break
+            # Suffixaufnahme outer-case peeling (E3-2): strip stacked outer case after Gen suffix
+            if not cands and source.syntax.suffixaufnahme:
+                n_par = source.get_paradigm("NOUN", "default")
+                if n_par is not None:
+                    outer_sufs = [
+                        (
+                            _norm_tok(source.phonology.ipa_to_orthography(a.ipa)),
+                            a.features.get("Case", ""),
+                        )
+                        for a in n_par.affixes
+                        if a.position == "suffix" and a.ipa and a.features.get("Case") not in {None, "", "Nom", "Abs", "Gen"}
+                    ]
+                    for o_suf, _ in sorted(outer_sufs, key=lambda x: len(x[0]), reverse=True):
+                        if o_suf and w_clean.endswith(o_suf) and len(w_clean) > len(o_suf) + 1:
+                            inner_cands = idx.lookup_candidates(w_clean[: -len(o_suf)], source)
+                            if any(c.features.get("Case") == "Gen" for c in inner_cands):
+                                cands = [c for c in inner_cands if c.features.get("Case") == "Gen"]
+                                break
             # Bounded noun incorporation peeling (E2-4)
             if not cands and source.syntax.noun_incorporation != "none" and idx.stem_map:
                 for cut_i in range(2, max(2, len(w_clean) - 1)):
@@ -995,7 +1022,7 @@ class ConlangAnalyser:
             elif orig in obl_args or feats.get("Case") in {
                 "Dat", "Loc", "Abl", "Ins", "Voc", "All", "Ben", "Com", "Part", "Ess", "Perl",
                 "Ine", "Ill", "Ela", "Sup", "Subl", "Del", "Ade", "Appr", "Term", "Ori",
-                "Abe", "Prop", "Trans", "Equ", "Sim", "Caus", "Purp", "Mal",
+                "Abe", "Prop", "Trans", "Equ", "Sim", "Caus", "Purp", "Mal", "Avrs",
             }:
                 if np_roles.get(orig) == "Standard":
                     adj_cand = next(
@@ -1058,6 +1085,7 @@ class ConlangAnalyser:
                 "Com": "Comitative",
                 "Prop": "Proprietive",
                 "Abe": "Abessive",
+                "Avrs": "Aversive",
                 "Gen": "Possessor",
                 "Part": "Partitive",
                 "Ess": "Essive",

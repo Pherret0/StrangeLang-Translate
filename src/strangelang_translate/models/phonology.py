@@ -128,6 +128,8 @@ _FEATURE_ALIASES: dict[str, str] = {
     "rtr": "rtr",
     "diphthong": "diphthong",
     "long": "long",
+    "overlong": "overlong",
+    "extra_long": "overlong",
     "half_long": "half_long",
     "extra_short": "extra_short",
     "nasalised": "nasalised",
@@ -350,6 +352,49 @@ class RegisterComplex(BaseModel):
     vowel_shift: Literal["none", "raised", "lowered", "atr", "rtr"] = "none"
 
 
+TONE_LEVEL_ALIASES: dict[str, str] = {
+    "5": "H",
+    "4": "HM",
+    "3": "M",
+    "2": "LM",
+    "1": "L",
+}
+
+CLICK_PLACES: tuple[tuple[str, str], ...] = (
+    ("ʘ", "Bilabial"),
+    ("ǀ", "Dental"),
+    ("ǃ", "Alveolar"),
+    ("ǂ", "Palatoalveolar"),
+    ("ǁ", "Lateral"),
+)
+
+CLICK_ACCOMPANIMENTS: tuple[tuple[str, str, str, str], ...] = (
+    ("plain", "Plain Voiceless", "", ""),
+    ("voiced", "Voiced", "ɡ͡", ""),
+    ("nasal", "Nasalised", "ŋ͡", ""),
+    ("aspirated", "Aspirated", "", "ʰ"),
+    ("glottalised", "Glottalised", "", "ˀ"),
+    ("ejective", "Ejective", "", "ʼ"),
+    ("breathy", "Breathy Voiced", "ɡ͡", "ʱ"),
+    ("uvular_vl", "Uvular Voiceless", "q͡", ""),
+    ("uvular_vd", "Uvular Voiced", "ɢ͡", ""),
+    ("affricated", "Affricated /k͜x/", "", "x"),
+)
+
+
+def compose_click_segment(place: str, accompaniment: str = "plain") -> str:
+    """Compose a canonical click + accompaniment segment string (E3-1 !Xóõ matrix)."""
+    pre, post = "", ""
+    for acc_id, _, p_pre, p_post in CLICK_ACCOMPANIMENTS:
+        if acc_id == accompaniment:
+            pre, post = p_pre, p_post
+            break
+    raw = f"{pre}{place}{post}"
+    if pre:
+        return raw
+    return parse_segment(raw).canonical_str(include_prosody=True)
+
+
 class ProsodyConfig(BaseModel):
     """Language-level prosody configuration covering stress, pitch accent, downstep, and tone."""
 
@@ -366,9 +411,21 @@ class ProsodyConfig(BaseModel):
     orthography_marking: ProsodyOrthographyMarking = "auto"
     orthography_markers: dict[str, str] = Field(default_factory=dict)
 
+    @field_validator("tones", mode="before")
+    @classmethod
+    def _normalise_tone_list(cls, value: Any) -> Any:
+        if isinstance(value, list):
+            return [
+                TONE_LEVEL_ALIASES.get(str(t).strip(), str(t).strip())
+                for t in value
+                if str(t).strip()
+            ]
+        return value
+
     def uses_extended_tone_levels(self) -> bool:
-        """Return True when the active tone inventory uses 4/5-level tones (HM or LM)."""
-        return bool({"HM", "LM"} & set(self.tones))
+        """Return True when the active tone inventory uses 4/5-level tones (HM/LM or 4+ levels)."""
+        level_tones = {"H", "HM", "M", "LM", "L"} & set(self.tones)
+        return bool({"HM", "LM"} & level_tones) or len(level_tones) >= 4
 
     def effective_orthography_marking(self) -> Literal["unmarked", "diacritics", "numbers", "custom"]:
         """Resolve ``'auto'`` to the default marking policy for the active prosodic system."""
@@ -446,6 +503,8 @@ class PhonotacticsProfile(BaseModel):
     allow_vowel_hiatus: bool | None = None
     allow_s_clusters: bool = False
     allow_harmonic_clusters: bool = False
+    allow_obstruent_nuclei: bool = False
+    onset_weight: Literal["none", "voiceless_heavy", "voiced_heavy", "cluster_heavy"] = "none"
 
     @field_validator("allowed_onsets", "disallowed_onsets", "allowed_codas", "disallowed_codas", mode="before")
     @classmethod
@@ -1139,6 +1198,7 @@ class FeatureEngine:
             if m in feats:
                 feats[m] = True
         feats["long"] = seg.length in {"long", "overlong"}
+        feats["overlong"] = seg.length == "overlong"
         feats["half_long"] = seg.length == "half_long"
         feats["extra_short"] = seg.length == "extra_short"
         feats["nasalised"] = "nasalised" in mods
@@ -1275,6 +1335,11 @@ class FeatureEngine:
                 target_length = "long"
             elif target_length in {"long", "overlong"}:
                 target_length = ""
+        if "overlong" in norm_muts:
+            if norm_muts["overlong"]:
+                target_length = "overlong"
+            elif target_length == "overlong":
+                target_length = ""
         if "half_long" in norm_muts:
             target_length = "half_long" if norm_muts["half_long"] else ("" if target_length == "half_long" else target_length)
         if "extra_short" in norm_muts:
@@ -1330,6 +1395,7 @@ class FeatureEngine:
             set(_direct_mods)
             | {
                 "long",
+                "overlong",
                 "half_long",
                 "extra_short",
                 "rtr",

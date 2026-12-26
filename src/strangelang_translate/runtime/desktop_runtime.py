@@ -115,6 +115,7 @@ class DesktopSettings(BaseModel):
     enable_extipa: bool = False
     enable_para_ipa: bool = False
     show_rare_typology: bool = False
+    enable_xsampa_input: bool = False
 
 
 def _settings_path(data_dir: Path | None = None, *, create: bool = False) -> Path:

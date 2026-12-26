@@ -32,6 +32,7 @@ class TranslateCapabilitiesResponse(BaseModel):
     enable_extipa: bool = False
     enable_para_ipa: bool = False
     show_rare_typology: bool = False
+    enable_xsampa_input: bool = False
 
 
 class LanguageSummary(BaseModel):
@@ -85,6 +86,7 @@ class UpdatePreferenceRequest(BaseModel):
     enable_extipa: bool | None = None
     enable_para_ipa: bool | None = None
     show_rare_typology: bool | None = None
+    enable_xsampa_input: bool | None = None
 
 
 class PacksListResponse(BaseModel):

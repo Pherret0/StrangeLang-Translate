@@ -439,7 +439,9 @@ class AsymmetryDetector:
                     for p in target.paradigms.values()
                     if p.pos == "NOUN"
                     for a in p.affixes
-                    if a.features.get("Number") in {"Dual", "Trial", "Paucal", "Coll", "Singv", "Assoc", "Distr"}
+                    if a.features.get("Number") in {
+                        "Dual", "Trial", "Quadral", "Paucal", "GrPaucal", "Coll", "Singv", "Assoc", "Distr", "Inverse"
+                    }
                 }
                 if noun_nums:
                     has_num_child = any(c.dep_rel == "nummod" for c in ir.children_of(tok.token_id))
@@ -458,11 +460,14 @@ class AsymmetryDetector:
                             for nv, lbl in (
                                 ("Dual", "Dual (2)"),
                                 ("Trial", "Trial (3)"),
+                                ("Quadral", "Quadral (4)"),
                                 ("Paucal", "Paucal (a few)"),
+                                ("GrPaucal", "Greater Paucal (several)"),
                                 ("Coll", "Collective"),
                                 ("Singv", "Singulative"),
                                 ("Assoc", "Associative plural"),
                                 ("Distr", "Distributive plural"),
+                                ("Inverse", "Inverse number"),
                             ):
                                 if nv in noun_nums:
                                     n_opts.append(

@@ -18,7 +18,9 @@ from strangelang_translate.models.morphosyntax import (
     AffixRule,
     MorphParadigm,
     affix_conditioning_matches,
+    apply_disfix_to_stem,
     apply_infix_to_stem,
+    apply_morph_metathesis_to_stem,
     apply_reduplication_to_stem,
     apply_suprafix_to_stem,
     apply_templatic_pattern,
@@ -446,16 +448,26 @@ def assemble_cell_with_boundaries(
         pref_rules, infix_rules, suf_rules, circ_rules, redup_rules, sup_rules, tmp_rules = paradigm._select_full_affix_rules(
             extra_feats, only_uncovered=True, stem_ipa=base_ipa
         )
+        dis_rules, met_rules = paradigm._select_disfix_and_metathesis(
+            extra_feats, only_uncovered=True, stem_ipa=base_ipa
+        )
         stem = list(base_ipa)
     else:
         stem = paradigm.extract_stem(lex)
         pref_rules, infix_rules, suf_rules, circ_rules, redup_rules, sup_rules, tmp_rules = paradigm._select_full_affix_rules(
             merged, only_uncovered=False, stem_ipa=stem
         )
+        dis_rules, met_rules = paradigm._select_disfix_and_metathesis(
+            merged, only_uncovered=False, stem_ipa=stem
+        )
 
     for trule in tmp_rules:
         if trule.template_pattern:
             stem = apply_templatic_pattern(stem, trule.template_pattern, engine=eng)
+    for drule in dis_rules:
+        stem = apply_disfix_to_stem(stem, count=drule.disfix_count, edge=drule.disfix_edge, engine=eng)
+    for mrule in met_rules:
+        stem = apply_morph_metathesis_to_stem(stem, edge=mrule.metathesis_edge, engine=eng)
 
     stem_bnds: list[int] = []
     if infix_rules:

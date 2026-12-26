@@ -37,7 +37,8 @@ class AffixRule(BaseModel):
 
     rule_id: str
     position: Literal[
-        "prefix", "suffix", "infix", "circumfix", "reduplication", "suprafix", "template"
+        "prefix", "suffix", "infix", "circumfix", "reduplication", "suprafix", "template",
+        "disfix", "metathesis",
     ] = "suffix"
     slot: int = 1
     infix_anchor: Literal[
@@ -46,7 +47,7 @@ class AffixRule(BaseModel):
     ipa: list[str] = Field(default_factory=list)
     circumfix_suffix_ipa: list[str] = Field(default_factory=list)
     redup_mode: Literal[
-        "full", "cv_prefix", "cvc_prefix", "cv_suffix", "cvc_suffix"
+        "full", "cv_prefix", "cvc_prefix", "cv_suffix", "cvc_suffix", "triplication"
     ] | None = None
     redup_linker_ipa: list[str] = Field(default_factory=list)
     suprafix_tone: str | None = None
@@ -55,6 +56,9 @@ class AffixRule(BaseModel):
         "first_vowel", "last_vowel", "all_vowels", "stressed_vowel"
     ] = "first_vowel"
     template_pattern: str | None = None
+    disfix_count: int = 1
+    disfix_edge: Literal["final", "initial", "final_coda", "final_rhyme"] = "final"
+    metathesis_edge: Literal["final_cv", "initial_cv", "last_two"] = "final_cv"
     features: dict[str, str] = Field(default_factory=dict)
     conditioning_env: str | None = None
     source_lexeme_id: str | None = None
@@ -352,6 +356,8 @@ def apply_reduplication_to_stem(
     linker = list(linker_ipa or [])
     if mode == "full":
         return [], list(stem_ipa), linker + list(stem_ipa)
+    if mode == "triplication":
+        return [], list(stem_ipa), linker + list(stem_ipa) + linker + list(stem_ipa)
 
     v_idxs = [i for i, p in enumerate(stem_ipa) if eng.matches(p, {"syl": True})]
     if not v_idxs:
@@ -439,6 +445,68 @@ def apply_suprafix_to_stem(
             t_idxs = [v_idxs[0]]
         for ti in t_idxs:
             out[ti] = eng.apply_features(out[ti], {t_feat: True})
+    return out
+
+
+def apply_disfix_to_stem(
+    stem_ipa: list[str],
+    count: int = 1,
+    edge: Literal["final", "initial", "final_coda", "final_rhyme"] = "final",
+    engine: FeatureEngine | None = None,
+) -> list[str]:
+    """Apply subtractive morphology (disfixation) by removing segments from *stem_ipa*."""
+    if not stem_ipa or count <= 0:
+        return list(stem_ipa)
+    eng = engine
+    if eng is None:
+        from strangelang_translate.models.phonology import get_feature_engine
+
+        eng = get_feature_engine()
+    out = list(stem_ipa)
+    if edge == "initial":
+        keep = out[count:]
+        return keep if keep else out[-1:]
+    if edge == "final_coda":
+        removed = 0
+        while out and len(out) > 1 and not eng.matches(out[-1], {"syl": True}) and removed < max(1, count):
+            out.pop()
+            removed += 1
+        return out
+    if edge == "final_rhyme":
+        v_idxs = [i for i, p in enumerate(out) if eng.matches(p, {"syl": True})]
+        if v_idxs and v_idxs[-1] > 0:
+            return out[: v_idxs[-1]]
+        return out[:-count] if len(out) > count else out[:1]
+    keep = out[:-count]
+    return keep if keep else out[:1]
+
+
+def apply_morph_metathesis_to_stem(
+    stem_ipa: list[str],
+    edge: Literal["final_cv", "initial_cv", "last_two"] = "final_cv",
+    engine: FeatureEngine | None = None,
+) -> list[str]:
+    """Apply morphological stem metathesis (e.g. Clallam/Rotuman)."""
+    if len(stem_ipa) < 2:
+        return list(stem_ipa)
+    eng = engine
+    if eng is None:
+        from strangelang_translate.models.phonology import get_feature_engine
+
+        eng = get_feature_engine()
+    out = list(stem_ipa)
+    if edge == "last_two":
+        out[-2], out[-1] = out[-1], out[-2]
+        return out
+    if edge == "initial_cv":
+        if not eng.matches(out[0], {"syl": True}) and eng.matches(out[1], {"syl": True}):
+            out[0], out[1] = out[1], out[0]
+        return out
+    # final_cv (default): swap final C and preceding V (e.g. CV -> VC, as in Rotuman incomplete phase)
+    if len(out) >= 2 and eng.matches(out[-2], {"syl": True}) and not eng.matches(out[-1], {"syl": True}):
+        out[-2], out[-1] = out[-1], out[-2]
+    elif len(out) >= 2 and not eng.matches(out[-2], {"syl": True}) and eng.matches(out[-1], {"syl": True}):
+        out[-2], out[-1] = out[-1], out[-2]
     return out
 
 
@@ -725,11 +793,17 @@ class MorphParadigm(BaseModel):
         redup_rules: list[AffixRule],
         suprafix_rules: list[AffixRule] | tuple[AffixRule, ...] = (),
         template_rules: list[AffixRule] | tuple[AffixRule, ...] = (),
+        disfix_rules: list[AffixRule] | tuple[AffixRule, ...] = (),
+        metathesis_rules: list[AffixRule] | tuple[AffixRule, ...] = (),
     ) -> tuple[list[str], list[str], list[str], list[str]]:
         stem_out = list(stem_ipa)
         for trule in template_rules:
             if trule.template_pattern:
                 stem_out = apply_templatic_pattern(stem_out, trule.template_pattern)
+        for drule in disfix_rules:
+            stem_out = apply_disfix_to_stem(stem_out, count=drule.disfix_count, edge=drule.disfix_edge)
+        for mrule in metathesis_rules:
+            stem_out = apply_morph_metathesis_to_stem(stem_out, edge=mrule.metathesis_edge)
         for irule in infix_rules:
             stem_out, _ = apply_infix_to_stem(stem_out, irule.ipa, irule.infix_anchor)
         red_prefs: list[str] = []
@@ -759,6 +833,8 @@ class MorphParadigm(BaseModel):
             r.format_gloss()
             for r in (
                 list(template_rules)
+                + list(disfix_rules)
+                + list(metathesis_rules)
                 + pref_rules
                 + circ_rules
                 + redup_rules
@@ -768,6 +844,32 @@ class MorphParadigm(BaseModel):
             )
         ]
         return prefixes, stem_out, suffixes, gloss
+
+    def _select_disfix_and_metathesis(
+        self,
+        target_features: dict[str, str],
+        only_uncovered: bool = False,
+        stem_ipa: list[str] | None = None,
+    ) -> tuple[list[AffixRule], list[AffixRule]]:
+        effective_features = _effective_case_features(target_features, self.affixes)
+        disf: list[AffixRule] = []
+        meta: list[AffixRule] = []
+        for rule in self.affixes:
+            if rule.position not in {"disfix", "metathesis"} or not rule.features:
+                continue
+            if only_uncovered and not any(k in effective_features for k in rule.features):
+                continue
+            if not rule.matches(effective_features):
+                continue
+            if stem_ipa and rule.conditioning_env and not affix_conditioning_matches(rule.conditioning_env, stem_ipa):
+                continue
+            if rule.position == "disfix":
+                disf.append(rule)
+            else:
+                meta.append(rule)
+        disf.sort(key=lambda r: r.slot)
+        meta.sort(key=lambda r: r.slot)
+        return disf, meta
 
     def inflect_parts(
         self, lexeme: Lexeme, target_features: dict[str, str]
@@ -784,8 +886,11 @@ class MorphParadigm(BaseModel):
             pref_x, inf_x, suf_x, circ_x, red_x, sup_x, tmp_x = self._select_full_affix_rules(
                 extra_feats, only_uncovered=True, stem_ipa=base_ipa
             )
+            dis_x, met_x = self._select_disfix_and_metathesis(
+                extra_feats, only_uncovered=True, stem_ipa=base_ipa
+            )
             prefixes, stem_out, suffixes, extra_gloss = self._apply_affix_bundle_to_stem(
-                base_ipa, pref_x, inf_x, suf_x, circ_x, red_x, sup_x, tmp_x
+                base_ipa, pref_x, inf_x, suf_x, circ_x, red_x, sup_x, tmp_x, dis_x, met_x
             )
             return prefixes, stem_out, suffixes, gloss + extra_gloss
 
@@ -797,12 +902,15 @@ class MorphParadigm(BaseModel):
                 pref_x, inf_x, suf_x, circ_x, red_x, sup_x, tmp_x = self._select_full_affix_rules(
                     extra_feats, only_uncovered=True, stem_ipa=form_ipa
                 )
+                dis_x, met_x = self._select_disfix_and_metathesis(
+                    extra_feats, only_uncovered=True, stem_ipa=form_ipa
+                )
                 prefs = form_ipa[:p_len] if 0 < p_len <= len(form_ipa) else []
                 body = form_ipa[p_len:] if 0 < p_len <= len(form_ipa) else list(form_ipa)
                 prefixes_x, body_out, suffixes_x, extra_gloss = self._apply_affix_bundle_to_stem(
-                    body, pref_x, inf_x, suf_x, circ_x, red_x, sup_x, tmp_x
+                    body, pref_x, inf_x, suf_x, circ_x, red_x, sup_x, tmp_x, dis_x, met_x
                 )
-                if prefixes_x or inf_x or suffixes_x or circ_x or red_x or sup_x or tmp_x:
+                if prefixes_x or inf_x or suffixes_x or circ_x or red_x or sup_x or tmp_x or dis_x or met_x:
                     return prefixes_x + prefs, body_out, suffixes_x, mat_gloss + extra_gloss
                 return prefs, body, [], mat_gloss
 
@@ -810,7 +918,12 @@ class MorphParadigm(BaseModel):
         pref_r, inf_r, suf_r, circ_r, red_r, sup_r, tmp_r = self._select_full_affix_rules(
             merged_features, only_uncovered=False, stem_ipa=stem
         )
-        return self._apply_affix_bundle_to_stem(stem, pref_r, inf_r, suf_r, circ_r, red_r, sup_r, tmp_r)
+        dis_r, met_r = self._select_disfix_and_metathesis(
+            merged_features, only_uncovered=False, stem_ipa=stem
+        )
+        return self._apply_affix_bundle_to_stem(
+            stem, pref_r, inf_r, suf_r, circ_r, red_r, sup_r, tmp_r, dis_r, met_r
+        )
 
     def inflect(self, lexeme: Lexeme, target_features: dict[str, str]) -> tuple[list[str], list[str]]:
         """Inflect a lexeme according to target_features, returning (ipa_phones, gloss_parts)."""
@@ -1031,6 +1144,7 @@ class CliticRule(BaseModel):
         "phrase_edge_initial",
         "phrase_edge_final",
         "mesoclitic",
+        "endoclitic",
     ] = "enclitic"
     host_pos: Literal["ANY", "CLAUSE", "NP", "VERB", "NOUN", "ADJ", "PRON"] = "ANY"
     features: dict[str, str] = Field(default_factory=dict)
@@ -1060,6 +1174,9 @@ class SyntaxProfile(BaseModel):
         "active_stative",
         "tripartite",
         "symmetrical_voice",
+        "direct_inverse",
+        "marked_nominative",
+        "double_oblique",
     ] = "nom_acc"
     split_ergative_axis: Literal["tam", "animacy", "clause_type"] = "tam"
     active_stative_mode: Literal["split_s", "fluid_s"] = "split_s"
@@ -1074,6 +1191,7 @@ class SyntaxProfile(BaseModel):
         "V2",
         "topic_focus_verb",
         "s_aux_o_v_x",
+        "free",
     ] = "SVO"
     pro_drop: bool = False
     adposition_order: Literal[
@@ -1086,7 +1204,7 @@ class SyntaxProfile(BaseModel):
     num_noun_order: Literal["num_noun", "noun_num"] = "num_noun"
     aux_verb_order: Literal["aux_verb", "verb_aux"] = "aux_verb"
     comparison_strategy: Literal["particle", "locative", "ablative", "exceed"] = "particle"
-    rel_clause_order: Literal["rel_n", "n_rel", "correlative"] = "n_rel"
+    rel_clause_order: Literal["rel_n", "n_rel", "correlative", "ihrc"] = "n_rel"
     resumptive_cutoff: Literal["none", "oblique", "direct_object", "all"] = "none"
     polar_q_strategy: Literal["particle_final", "particle_initial", "inversion", "intonation"] = "intonation"
     wh_strategy: Literal["fronting", "in_situ"] = "fronting"
@@ -1119,10 +1237,12 @@ class SyntaxProfile(BaseModel):
         "duodecimal",
         "senary",
         "restricted_1_2_many",
+        "body_part_tally",
     ] = "decimal"
     noun_incorporation: Literal[
         "none", "optional_indefinite", "obligatory_generic"
     ] = "none"
+    suffixaufnahme: bool = False
     clitics: list[CliticRule] = Field(default_factory=list)
     possessive_cooccurs_with_article: bool = False
     title_takes_article: bool = False

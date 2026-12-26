@@ -63,6 +63,16 @@ def _decompose_base(n: int, base: int) -> list[int]:
     return seq
 
 
+_BODY_PART_TALLY_POINTS: tuple[str, ...] = (
+    "thumb", "index_finger", "middle_finger", "ring_finger", "little_finger",
+    "wrist", "forearm", "inner_elbow", "biceps", "shoulder",
+    "neck", "ear", "eye", "nose",
+    "opposite_eye", "opposite_ear", "opposite_neck", "opposite_shoulder", "opposite_biceps",
+    "opposite_inner_elbow", "opposite_forearm", "opposite_wrist", "opposite_little_finger",
+    "opposite_ring_finger", "opposite_middle_finger", "opposite_index_finger", "opposite_thumb",
+)
+
+
 def compose_numeral_value(
     n: int,
     base: str,
@@ -70,6 +80,33 @@ def compose_numeral_value(
     subtype: Literal["Card", "Ord", "Dist", "Mult"] = "Card",
 ) -> list[tuple[str, list[str], str]] | None:
     """Compose integer *n* under *base* using target numeral lexemes."""
+    if base == "body_part_tally":
+        if 1 <= n <= len(_BODY_PART_TALLY_POINTS):
+            pt = _BODY_PART_TALLY_POINTS[n - 1]
+            cands = state.find_lexemes_by_concept(f"{pt}|NOUN") or state.find_lexemes_by_concept(
+                f"{pt.replace('opposite_', '')}|NOUN"
+            )
+            if cands:
+                return [(cands[0].concepts[0], list(cands[0].ipa), f"TALLY.{n}.{pt.upper()}")]
+            # Fallback to deterministic synthetic tally marker label when anatomical lexeme absent
+            hit = _lookup_num_lexeme(state, n)
+            return [hit] if hit else [(f"{pt}|NOUN", [], f"TALLY.{n}.{pt.upper()}")]
+        # Above 27: base-27 recursive decomposition
+        q27, r27 = divmod(n, 27)
+        parts_out: list[tuple[str, list[str], str]] = []
+        if q27 > 0:
+            sub_q = compose_numeral_value(q27, "body_part_tally", state, subtype="Card")
+            if sub_q:
+                parts_out.extend(sub_q)
+            base_hit = compose_numeral_value(27, "body_part_tally", state, subtype="Card")
+            if base_hit:
+                parts_out.extend(base_hit)
+        if r27 > 0:
+            sub_r = compose_numeral_value(r27, "body_part_tally", state, subtype="Card")
+            if sub_r:
+                parts_out.extend(sub_r)
+        return parts_out or None
+
     if base == "restricted_1_2_many":
         if n >= 3:
             many_cands = state.find_lexemes_by_concept("many|ADJ") or state.find_lexemes_by_concept("many|DET")
