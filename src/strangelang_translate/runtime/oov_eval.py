@@ -38,6 +38,7 @@ from strangelang_translate.runtime.sound_eval import (
     SoundRuleAST,
     apply_sound_rule_to_phones,
     apply_sound_rule_to_phones_with_boundaries,
+    apply_tone_sandhi,
     parse_sound_rules,
 )
 
@@ -516,6 +517,8 @@ def assemble_cell_with_boundaries(
         and suf_rules
     ):
         out = _apply_affix_downstep_effects(out, stem_end_idx, suf_rules, get_feature_engine())
+    if prosody is not None and prosody.tone_sandhi_rules:
+        out = apply_tone_sandhi(out, prosody.tone_sandhi_rules, eng, domain="word")
 
     clean_bnds = sorted({b for b in boundaries if 0 < b < len(out)})
     return out, clean_bnds, prefix_len

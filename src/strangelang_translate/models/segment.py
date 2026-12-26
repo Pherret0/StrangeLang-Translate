@@ -16,6 +16,9 @@ STRESS_MARKS: dict[str, Literal["primary", "secondary"]] = {
 }
 STRESS_TO_CHAR: dict[str, str] = {"primary": "\u02c8", "secondary": "\u02cc"}
 DOWNSTEP_CHAR = "\ua71c"  # ꜜ
+UPSTEP_CHAR = "\ua71b"  # ꜛ
+GLOBAL_RISE_CHAR = "\u2197"  # ↗
+GLOBAL_FALL_CHAR = "\u2198"  # ↘
 
 SUPERSCRIPT_ACCENT_DIGITS: dict[str, str] = {
     "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴",
@@ -60,11 +63,13 @@ DESCENDER_BASES: frozenset[str] = frozenset({
 
 # ── Canonical Tone Tables (LHL = peaking/rising-falling, HLH = dipping/falling-rising) ──
 
-CANONICAL_TONES: tuple[str, ...] = ("H", "M", "L", "LH", "HL", "LHL", "HLH")
+CANONICAL_TONES: tuple[str, ...] = ("H", "HM", "M", "LM", "L", "LH", "HL", "LHL", "HLH")
 
 TONE_TO_CHAO: dict[str, str] = {
     "H": "˥",
+    "HM": "˦",
     "M": "˧",
+    "LM": "˨",
     "L": "˩",
     "LH": "˧˥",
     "HL": "˥˩",
@@ -76,9 +81,9 @@ CHAO_CHARS: frozenset[str] = frozenset("\u02e5\u02e6\u02e7\u02e8\u02e9")  # ˥ �
 
 CHAO_TO_TONE: dict[str, str] = {
     "˥": "H",
-    "˦": "H",
+    "˦": "HM",
     "˧": "M",
-    "˨": "L",
+    "˨": "LM",
     "˩": "L",
     "˧˥": "LH",
     "˨˦": "LH",
@@ -102,19 +107,45 @@ _CHAO_SEQ_ORDER: tuple[str, ...] = tuple(sorted(CHAO_TO_TONE.keys(), key=len, re
 # U+0306 (breve) is strictly Extra-Short (never LHL); U+0307 (dot above) is NOT a tone mark.
 TONE_TO_DIACRITIC: dict[str, str] = {
     "H": "\u0301",    # acute
+    "HM": "\u0301",   # fallback acute when 3-level mode
     "M": "\u0304",    # macron
+    "LM": "\u0300",   # fallback grave when 3-level mode
     "L": "\u0300",    # grave
     "LH": "\u030c",   # caron
     "HL": "\u0302",   # circumflex
     "LHL": "\u1dc8",  # combining grave-acute-grave / rising-falling (peaking)
     "HLH": "\u1dc9",  # combining acute-grave-acute / falling-rising (dipping)
 }
-DIACRITIC_TO_TONE: dict[str, str] = {v: k for k, v in TONE_TO_DIACRITIC.items()}
+EXTENDED_TONE_TO_DIACRITIC: dict[str, str] = {
+    "H": "\u030b",    # double acute (extra-high 5)
+    "HM": "\u0301",   # acute (high 4)
+    "M": "\u0304",    # macron (mid 3)
+    "LM": "\u0300",   # grave (low 2)
+    "L": "\u030f",    # double grave (extra-low 1)
+    "LH": "\u030c",   # caron
+    "HL": "\u0302",   # circumflex
+    "LHL": "\u1dc8",  # peaking
+    "HLH": "\u1dc9",  # dipping
+}
+DIACRITIC_TO_TONE: dict[str, str] = {
+    "\u030b": "H",
+    "\u0301": "H",
+    "\u0304": "M",
+    "\u0300": "L",
+    "\u030f": "L",
+    "\u030c": "LH",
+    "\u0302": "HL",
+    "\u1dc8": "LHL",
+    "\u1dc9": "HLH",
+}
+EXTENDED_DIACRITIC_TO_TONE: dict[str, str] = {v: k for k, v in EXTENDED_TONE_TO_DIACRITIC.items()}
 TONE_DIACRITIC_CHARS: frozenset[str] = frozenset(DIACRITIC_TO_TONE.keys())
 
 TONE_TO_FEATURE: dict[str, str] = {
     "H": "high_tone",
+    "HM": "high_mid_tone",
     "M": "mid_tone",
+    "LM": "low_mid_tone",
     "L": "low_tone",
     "LH": "rising_tone",
     "HL": "falling_tone",
@@ -247,7 +278,7 @@ ALL_TRAILING_MOD_CHARS: frozenset[str] = (
     | LENGTH_CHARS
     | CHAO_CHARS
     | TONE_DIACRITIC_CHARS
-    | {DOWNSTEP_CHAR}
+    | {DOWNSTEP_CHAR, UPSTEP_CHAR}
 )
 
 
@@ -288,6 +319,7 @@ class Segment:
     length: LengthKind = ""
     tone: str | None = None
     downstep: bool = False
+    upstep: bool = False
     stress: Literal["", "primary", "secondary"] = ""
     raw_extra_diacritics: tuple[str, ...] = ()
 
@@ -338,6 +370,7 @@ class Segment:
         length: LengthKind | None = None,
         tone: str | None | object = ...,
         downstep: bool | None = None,
+        upstep: bool | None = None,
         stress: Literal["", "primary", "secondary"] | None = None,
         raw_extra_diacritics: tuple[str, ...] | None = None,
     ) -> Segment:
@@ -352,6 +385,7 @@ class Segment:
             length=self.length if length is None else length,
             tone=self.tone if tone is ... else tone,  # type: ignore[arg-type]
             downstep=self.downstep if downstep is None else downstep,
+            upstep=self.upstep if upstep is None else upstep,
             stress=self.stress if stress is None else stress,
             raw_extra_diacritics=(
                 self.raw_extra_diacritics if raw_extra_diacritics is None else raw_extra_diacritics
@@ -362,6 +396,7 @@ class Segment:
         self,
         ipa_tone_style: Literal["chao", "diacritics"] = "chao",
         include_prosody: bool = True,
+        extended_tone_levels: bool = False,
     ) -> str:
         """Emit the ONE canonical IPA string representation for this Segment."""
         out: list[str] = []
@@ -420,7 +455,8 @@ class Segment:
 
         # Above-base combining marks (CCC 230)
         if include_prosody and ipa_tone_style == "diacritics" and self.tone is not None:
-            t_mark = TONE_TO_DIACRITIC.get(self.tone)
+            t_map = EXTENDED_TONE_TO_DIACRITIC if extended_tone_levels else TONE_TO_DIACRITIC
+            t_mark = t_map.get(self.tone)
             if t_mark is not None:
                 out.append(t_mark)
         out.extend(above_from_desc)
@@ -454,12 +490,14 @@ class Segment:
         if self.offglide:
             out.append(self.offglide)
 
-        # Floating prosody tail (Chao tone letters + downstep)
+        # Floating prosody tail (Chao tone letters + downstep / upstep)
         if include_prosody:
             if ipa_tone_style == "chao" and self.tone is not None:
                 out.append(TONE_TO_CHAO[self.tone])
             if self.downstep:
                 out.append(DOWNSTEP_CHAR)
+            if self.upstep:
+                out.append(UPSTEP_CHAR)
 
         result = "".join(out)
         # Preserve decomposed order for combining tone/mod combinations cleanly when NFC would
@@ -537,6 +575,7 @@ def parse_segment(phone: str) -> Segment:
     tone_diacs: list[str] = []
     extra_diacs: list[str] = []
     downstep = False
+    upstep = False
 
     def _classify_combining(ch: str, part_idx: int) -> None:
         nonlocal length
@@ -610,6 +649,8 @@ def parse_segment(phone: str) -> Segment:
                 length = "extra_short"
         elif ch == DOWNSTEP_CHAR:
             downstep = True
+        elif ch == UPSTEP_CHAR:
+            upstep = True
         elif ch in CHAO_CHARS:
             chao_chars.append(ch)
         elif ch in TONE_DIACRITIC_CHARS:
@@ -676,6 +717,7 @@ def parse_segment(phone: str) -> Segment:
         length=length,
         tone=detected_tone,
         downstep=downstep,
+        upstep=upstep,
         stress=stress,
         raw_extra_diacritics=tuple(extra_diacs),
     )
@@ -698,6 +740,7 @@ def segment_to_flags(seg: Segment) -> tuple[str, dict[str, bool], str]:
 
     flags: dict[str, bool] = {
         "stress": seg.stress == "primary",
+        "secondary_stress": seg.stress == "secondary",
         "long": seg.length in {"long", "overlong"},
         "half_long": seg.length == "half_long",
         "extra_short": seg.length == "extra_short",
@@ -733,13 +776,16 @@ def segment_to_flags(seg: Segment) -> tuple[str, dict[str, bool], str]:
         "velar_pharyngeal_overlay": "velar_pharyngeal_overlay" in seg.modifiers,
         "tone": seg.tone is not None,
         "high_tone": False,
+        "high_mid_tone": False,
         "mid_tone": False,
+        "low_mid_tone": False,
         "low_tone": False,
         "rising_tone": False,
         "falling_tone": False,
         "dipping_tone": False,
         "peaking_tone": False,
         "downstep": seg.downstep,
+        "upstep": seg.upstep,
     }
     if seg.tone is not None:
         feat_key = TONE_TO_FEATURE.get(seg.tone)
@@ -784,10 +830,11 @@ def flags_to_segment(base: str, flags: dict[str, bool], stress: str = "") -> Seg
             break
 
     downstep = bool(flags["downstep"]) if "downstep" in flags else parsed_base.downstep
+    upstep = bool(flags["upstep"]) if "upstep" in flags else parsed_base.upstep
     stress_kind: Literal["", "primary", "secondary"] = ""
     if flags.get("stress") or stress == "\u02c8":
         stress_kind = "primary"
-    elif stress == "\u02cc":
+    elif flags.get("secondary_stress") or stress == "\u02cc":
         stress_kind = "secondary"
 
     return parsed_base.with_updates(
@@ -795,5 +842,6 @@ def flags_to_segment(base: str, flags: dict[str, bool], stress: str = "") -> Seg
         length=length,
         tone=tone,
         downstep=downstep,
+        upstep=upstep,
         stress=stress_kind,
     )

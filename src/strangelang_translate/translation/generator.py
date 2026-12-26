@@ -31,7 +31,9 @@ from strangelang_translate.runtime.oov_eval import (
 )
 from strangelang_translate.runtime.sound_eval import (
     SoundRuleAST,
+    apply_phrase_tone_sandhi,
     apply_sound_rule_to_phones,
+    apply_tone_sandhi,
     parse_sound_rules,
 )
 from strangelang_translate.runtime.word_gen import synthesise_proto_root
@@ -1597,6 +1599,29 @@ class ConlangGenerator:
                     )
                 )
 
+        # Phrase-domain tone sandhi across rendered clause items (E2-1)
+        if clause_items and any(r.domain == "phrase" for r in target.phonology.prosody.tone_sandhi_rules):
+            eng_ts = get_feature_engine()
+            seg_words = [
+                IPASegmenter.segment(ip, diphthongs=target.phonology.diphthongs) if ip else []
+                for _, ip, _ in clause_items
+            ]
+            sandhi_words = apply_phrase_tone_sandhi(
+                seg_words, target.phonology.prosody.tone_sandhi_rules, eng_ts
+            )
+            updated_items: list[tuple[str, str, RenderedTokenEvent]] = []
+            for (orig_w, orig_ip, ev), old_p, new_p in zip(clause_items, seg_words, sandhi_words):
+                if new_p != old_p and new_p:
+                    new_ip = target.phonology.format_ipa(new_p)
+                    new_w = target.phonology.ipa_to_orthography(new_p)
+                    if orig_w and orig_w[0].isupper() and new_w:
+                        new_w = new_w[0].upper() + new_w[1:]
+                    ev = ev.model_copy(update={"surface": new_w, "ipa": new_ip})
+                    updated_items.append((new_w, new_ip, ev))
+                else:
+                    updated_items.append((orig_w, orig_ip, ev))
+            clause_items = updated_items
+
         words = [w for w, _, _ in clause_items if w]
         ipas = [ip for _, ip, _ in clause_items if ip]
         cb = self._ctx().get("on_token_rendered")
@@ -2432,6 +2457,10 @@ class ConlangGenerator:
             else:
                 inf_ipa, feat_tags = list(lex.ipa), []
 
+        if target.phonology.prosody.tone_sandhi_rules:
+            inf_ipa = apply_tone_sandhi(
+                inf_ipa, target.phonology.prosody.tone_sandhi_rules, get_feature_engine(), domain="word"
+            )
         cell_accent = resolve_cell_accent(lex, features, paradigm, target.phonology.prosody)
         surf = render_lexeme_surface(target, lex, features, inf_ipa, accent=cell_accent)
         cap_policy = target.phonology.capitalisation

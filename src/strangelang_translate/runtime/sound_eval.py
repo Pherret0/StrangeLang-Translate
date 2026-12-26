@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Literal
 
 from strangelang_translate.models.phonology import (
+    TONE_TO_FEATURE,
     FeatureEngine,
     IPASegmenter,
     PhonotacticsProfile,
+    ToneSandhiRule,
     get_feature_engine,
 )
 from strangelang_translate.models.segment import parse_segment
@@ -19,13 +22,26 @@ POSITIONAL_SYLLABLE_FEATURES: frozenset[str] = frozenset(
 
 _TONE_SHORTHAND_MAP: dict[str, str] = {
     "H": "high_tone",
+    "HM": "high_mid_tone",
     "M": "mid_tone",
+    "LM": "low_mid_tone",
     "L": "low_tone",
     "LH": "rising_tone",
     "HL": "falling_tone",
-    "LHL": "dipping_tone",
-    "HLH": "peaking_tone",
+    "LHL": "peaking_tone",
+    "HLH": "dipping_tone",
 }
+
+_ALPHA_GREEK_TO_NAME: dict[str, str] = {
+    "α": "alpha",
+    "β": "beta",
+    "γ": "gamma",
+    "δ": "delta",
+}
+_ALPHA_TOKEN_RE = re.compile(r"^([+-]?)(α|β|γ|δ)(.+)$")
+_ALPHA_ASCII_RE = re.compile(r"^([+-]?)(alpha|beta|gamma|delta):(.+)$", re.IGNORECASE)
+_CAPTURE_TARGET_RE = re.compile(r"^\$(\d)(?:[:=](.+))?$")
+_CAPTURE_RHS_RE = re.compile(r"^\$(\d)(?:\[([^\]]+)\])?$")
 
 
 def _normalise_rule_feature_key(raw_key: str) -> str:
@@ -44,21 +60,44 @@ class PatternElement:
     """Single element in a phonological target or environment pattern."""
 
     kind: Literal[
-        "boundary", "morpheme_boundary", "syllable_boundary", "literal", "set", "features", "zero"
+        "boundary",
+        "morpheme_boundary",
+        "syllable_boundary",
+        "literal",
+        "set",
+        "features",
+        "zero",
+        "wildcard",
+        "backref",
     ]
     literal: str = ""
     choices: tuple[str, ...] = ()
     features: dict[str, bool] = field(default_factory=dict)
+    alpha_features: dict[str, tuple[str, bool]] = field(default_factory=dict)
+    capture_index: int | None = None
     repeat_star: bool = False
+
+
+@dataclass(frozen=True)
+class ReplacementItem:
+    """Single output segment or capture reference inside a template replacement."""
+
+    kind: Literal["literal", "capture"]
+    literal: str = ""
+    capture_index: int | None = None
+    features: dict[str, bool] = field(default_factory=dict)
+    alpha_features: dict[str, tuple[str, bool]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class ReplacementSpec:
     """Right-hand side of a sound change rule."""
 
-    kind: Literal["zero", "literals", "features"]
+    kind: Literal["zero", "literals", "features", "template"]
     literals: tuple[str, ...] = ()
     features: dict[str, bool] = field(default_factory=dict)
+    alpha_features: dict[str, tuple[str, bool]] = field(default_factory=dict)
+    template_items: tuple[ReplacementItem, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -67,6 +106,7 @@ class SoundRuleAST:
     replacement: ReplacementSpec
     left_env: tuple[PatternElement, ...] = ()
     right_env: tuple[PatternElement, ...] = ()
+    exceptions: tuple[tuple[tuple[PatternElement, ...], tuple[PatternElement, ...]], ...] = ()
     raw: str = ""
 
 
@@ -305,7 +345,11 @@ def syllabify_phones(
 
 def rule_uses_syllable_info(rule: SoundRuleAST, engine: FeatureEngine) -> bool:
     """Return True if *rule* references `.`/`$` boundaries or syllable-position features."""
-    for seq in (rule.target, rule.left_env, rule.right_env):
+    seqs: list[tuple[PatternElement, ...]] = [rule.target, rule.left_env, rule.right_env]
+    for exc_l, exc_r in rule.exceptions:
+        seqs.append(exc_l)
+        seqs.append(exc_r)
+    for seq in seqs:
         for elem in seq:
             if elem.kind == "syllable_boundary":
                 return True
@@ -317,6 +361,35 @@ def rule_uses_syllable_info(rule: SoundRuleAST, engine: FeatureEngine) -> bool:
     return False
 
 
+def _parse_feature_spec_list(
+    parts: list[str],
+) -> tuple[dict[str, bool], dict[str, tuple[str, bool]]] | None:
+    """Parse ``[+feat, -feat, αfeat, -αfeat, alpha:feat]`` parts; return None if not feature specs."""
+    feats: dict[str, bool] = {}
+    alphas: dict[str, tuple[str, bool]] = {}
+    for raw_p in parts:
+        p = raw_p.strip()
+        if not p:
+            continue
+        m_a = _ALPHA_ASCII_RE.match(p)
+        if m_a:
+            sign, vname, fkey = m_a.groups()
+            alphas[_normalise_rule_feature_key(fkey)] = (vname.lower(), sign != "-")
+            continue
+        m_g = _ALPHA_TOKEN_RE.match(p)
+        if m_g:
+            sign, gch, fkey = m_g.groups()
+            alphas[_normalise_rule_feature_key(fkey)] = (_ALPHA_GREEK_TO_NAME[gch], sign != "-")
+            continue
+        if p[0] in {"+", "-"} and len(p) > 1:
+            feats[_normalise_rule_feature_key(p[1:])] = p[0] == "+"
+            continue
+        return None
+    if not feats and not alphas:
+        return None
+    return feats, alphas
+
+
 def _split_top_level_tokens(expr: str) -> list[str]:
     tokens: list[str] = []
     i = 0
@@ -326,8 +399,26 @@ def _split_top_level_tokens(expr: str) -> list[str]:
         if ch.isspace():
             i += 1
             continue
-        # Merge V[...] / C[...] shorthand into a single token (B1-8)
-        if ch in {"V", "C"} and i + 1 < n and expr[i + 1] == "[":
+        # Merge V[...] / C[...] / $N:[...] / $N[...] shorthand into a single token (B1-8, E2-3)
+        if ch == "$" and i + 1 < n and expr[i + 1].isdigit():
+            j = i + 2
+            if j < n and expr[j] in {":", "="}:
+                j += 1
+            if j < n and expr[j] == "[":
+                end = expr.find("]", j + 1)
+                if end == -1:
+                    raise SoundRuleSyntaxError(f"Unclosed '[' in pattern: {expr}")
+                j = end + 1
+            else:
+                while j < n and not expr[j].isspace() and expr[j] not in {"[", "*"}:
+                    j += 1
+            tok = expr[i:j]
+            i = j
+            if i < n and expr[i] == "*":
+                tok += "*"
+                i += 1
+            tokens.append(tok)
+        elif ch in {"V", "C"} and i + 1 < n and expr[i + 1] == "[":
             end = expr.find("]", i + 1)
             if end == -1:
                 raise SoundRuleSyntaxError(f"Unclosed '[' in pattern: {expr}")
@@ -358,11 +449,34 @@ def _split_top_level_tokens(expr: str) -> list[str]:
     return tokens
 
 
-def _parse_pattern_element(tok: str) -> PatternElement:
+def _parse_pattern_element(tok: str, seen_captures: set[int] | None = None) -> PatternElement:
     repeat_star = False
     if tok.endswith("*") and len(tok) > 1:
         repeat_star = True
         tok = tok[:-1]
+
+    m_cap = _CAPTURE_TARGET_RE.match(tok)
+    if m_cap:
+        cap_idx = int(m_cap.group(1))
+        qual = m_cap.group(2)
+        if qual is None:
+            if seen_captures is not None and cap_idx in seen_captures:
+                return PatternElement(kind="backref", capture_index=cap_idx, repeat_star=repeat_star)
+            if seen_captures is not None:
+                seen_captures.add(cap_idx)
+            return PatternElement(kind="wildcard", capture_index=cap_idx, repeat_star=repeat_star)
+        if seen_captures is not None:
+            seen_captures.add(cap_idx)
+        inner_el = _parse_pattern_element(qual, seen_captures=None)
+        return PatternElement(
+            kind=inner_el.kind,
+            literal=inner_el.literal,
+            choices=inner_el.choices,
+            features=inner_el.features,
+            alpha_features=inner_el.alpha_features,
+            capture_index=cap_idx,
+            repeat_star=repeat_star,
+        )
 
     if tok == "#":
         return PatternElement(kind="boundary")
@@ -379,23 +493,30 @@ def _parse_pattern_element(tok: str) -> PatternElement:
     if len(tok) >= 3 and tok[0] in {"V", "C"} and tok[1] == "[" and tok.endswith("]"):
         inner = tok[2:-1].strip()
         parts = [p.strip() for p in inner.split(",") if p.strip()]
-        if not parts or not all(p[0] in {"+", "-"} for p in parts):
-            raise SoundRuleSyntaxError(f"Expected [+feat]/[-feat] inside {tok}")
-        feats: dict[str, bool] = {"syl": tok[0] == "V"}
-        for p in parts:
-            feats[_normalise_rule_feature_key(p[1:])] = p[0] == "+"
-        return PatternElement(kind="features", features=feats, repeat_star=repeat_star)
+        parsed_fs = _parse_feature_spec_list(parts)
+        if parsed_fs is None:
+            raise SoundRuleSyntaxError(f"Expected [+feat]/[-feat]/[αfeat] inside {tok}")
+        feats = {"syl": tok[0] == "V", **parsed_fs[0]}
+        return PatternElement(
+            kind="features",
+            features=feats,
+            alpha_features=parsed_fs[1],
+            repeat_star=repeat_star,
+        )
     if tok.startswith("[") and tok.endswith("]"):
         inner = tok[1:-1].strip()
         if "," in inner:
             parts = [p.strip() for p in inner.split(",") if p.strip()]
         else:
             parts = [p.strip() for p in inner.split() if p.strip()]
-        if parts and all(p[0] in {"+", "-"} for p in parts):
-            feats = {}
-            for p in parts:
-                feats[_normalise_rule_feature_key(p[1:])] = p[0] == "+"
-            return PatternElement(kind="features", features=feats, repeat_star=repeat_star)
+        parsed_fs = _parse_feature_spec_list(parts)
+        if parsed_fs is not None:
+            return PatternElement(
+                kind="features",
+                features=parsed_fs[0],
+                alpha_features=parsed_fs[1],
+                repeat_star=repeat_star,
+            )
         # Comma-less set shorthand e.g. [ptk] -> ('p', 't', 'k') (B1-8)
         if "," not in inner and len(parts) == 1:
             segs = IPASegmenter.segment(parts[0])
@@ -459,14 +580,20 @@ def _parse_unbracketed_token(tok: str) -> list[PatternElement]:
     return elems
 
 
-def _parse_pattern_sequence(expr: str) -> tuple[PatternElement, ...]:
+def _parse_pattern_sequence(
+    expr: str, seen_captures: set[int] | None = None
+) -> tuple[PatternElement, ...]:
     expr = expr.strip()
     if not expr:
         return ()
     out: list[PatternElement] = []
     for tok in _split_top_level_tokens(expr):
-        if tok.startswith("[") or (len(tok) >= 3 and tok[0] in {"V", "C"} and tok[1] == "["):
-            out.append(_parse_pattern_element(tok))
+        if (
+            tok.startswith("[")
+            or tok.startswith("$")
+            or (len(tok) >= 3 and tok[0] in {"V", "C"} and tok[1] == "[")
+        ):
+            out.append(_parse_pattern_element(tok, seen_captures=seen_captures))
         else:
             out.extend(_parse_unbracketed_token(tok))
     return tuple(out)
@@ -479,10 +606,47 @@ def _parse_replacement(expr: str) -> ReplacementSpec:
     if expr.startswith("[") and expr.endswith("]"):
         inner = expr[1:-1].strip()
         parts = [p.strip() for p in inner.split(",") if p.strip()]
-        if parts and all(p[0] in {"+", "-"} for p in parts):
-            feats = {_normalise_rule_feature_key(p[1:]): (p[0] == "+") for p in parts}
-            return ReplacementSpec(kind="features", features=feats)
+        parsed_fs = _parse_feature_spec_list(parts)
+        if parsed_fs is not None:
+            return ReplacementSpec(
+                kind="features",
+                features=parsed_fs[0],
+                alpha_features=parsed_fs[1],
+            )
     tokens = _split_top_level_tokens(expr)
+    if any(t.startswith("$") for t in tokens):
+        t_items: list[ReplacementItem] = []
+        for t in tokens:
+            m_rhs = _CAPTURE_RHS_RE.match(t)
+            if m_rhs:
+                c_idx = int(m_rhs.group(1))
+                f_raw = m_rhs.group(2)
+                c_feats: dict[str, bool] = {}
+                c_alphas: dict[str, tuple[str, bool]] = {}
+                if f_raw:
+                    f_parts = [p.strip() for p in f_raw.split(",") if p.strip()]
+                    parsed_fs = _parse_feature_spec_list(f_parts)
+                    if parsed_fs is None:
+                        raise SoundRuleSyntaxError(
+                            f"Invalid feature delta inside capture replacement '{t}': {expr}"
+                        )
+                    c_feats, c_alphas = parsed_fs
+                t_items.append(
+                    ReplacementItem(
+                        kind="capture",
+                        capture_index=c_idx,
+                        features=c_feats,
+                        alpha_features=c_alphas,
+                    )
+                )
+            elif t.startswith("["):
+                raise SoundRuleSyntaxError(
+                    f"Attach feature brackets directly to a capture (e.g. $1[+long]) on the RHS of '->': {expr}"
+                )
+            else:
+                for seg in IPASegmenter.segment(t) or [t]:
+                    t_items.append(ReplacementItem(kind="literal", literal=seg))
+        return ReplacementSpec(kind="template", template_items=tuple(t_items))
     # Catch SPE trap e.g. 'sound a -> e [+long]' (B1-8)
     for t in tokens:
         if t.startswith("["):
@@ -527,18 +691,31 @@ def _split_rule_and_env(body: str) -> tuple[str, str]:
     return f"{_strip_paired_slashes(lhs_raw)} -> {after_arrow.strip()}", ""
 
 
+def _split_rule_env_and_exception(body: str) -> tuple[str, str, list[str]]:
+    """Split ``LHS -> RHS / ENV // EXC1 // EXC2`` preserving paired phoneme slashes."""
+    if "//" in body:
+        main_body, *exc_parts = body.split("//")
+        exc_list = [e.strip() for e in exc_parts if e.strip()]
+    else:
+        main_body = body
+        exc_list = []
+    rule_part, env_part = _split_rule_and_env(main_body)
+    return rule_part, env_part, exc_list
+
+
 def parse_sound_rule(line: str) -> SoundRuleAST:
     """Parse a single declarative ``sound ...`` line (rejects authoring directives)."""
     stripped = line.strip()
     if not stripped.lower().startswith("sound "):
         raise SoundRuleSyntaxError(f"Only 'sound' rules are supported at runtime: {line}")
     body = stripped[len("sound") :].strip()
-    rule_part, env_part = _split_rule_and_env(body)
+    rule_part, env_part, exc_raw_list = _split_rule_env_and_exception(body)
     if "->" not in rule_part:
         raise SoundRuleSyntaxError(f"Expected '->' in sound rule: {line}")
     lhs_str, rhs_str = rule_part.split("->", 1)
 
-    target_elems = _parse_pattern_sequence(lhs_str)
+    seen_captures: set[int] = set()
+    target_elems = _parse_pattern_sequence(lhs_str, seen_captures=seen_captures)
     if not target_elems:
         raise SoundRuleSyntaxError(f"Empty target in sound rule: {line}")
     replacement = _parse_replacement(rhs_str)
@@ -562,14 +739,27 @@ def parse_sound_rule(line: str) -> SoundRuleAST:
         if "_" not in env_part:
             raise SoundRuleSyntaxError(f"Expected '_' placeholder in environment: {line}")
         left_str, right_str = env_part.split("_", 1)
-        left_env = _parse_pattern_sequence(left_str)
-        right_env = _parse_pattern_sequence(right_str)
+        left_env = _parse_pattern_sequence(left_str, seen_captures=seen_captures)
+        right_env = _parse_pattern_sequence(right_str, seen_captures=seen_captures)
+
+    exceptions: list[tuple[tuple[PatternElement, ...], tuple[PatternElement, ...]]] = []
+    for exc_str in exc_raw_list:
+        if "_" not in exc_str:
+            raise SoundRuleSyntaxError(f"Expected '_' placeholder in exception clause '// {exc_str}': {line}")
+        el_str, er_str = exc_str.split("_", 1)
+        exceptions.append(
+            (
+                _parse_pattern_sequence(el_str, seen_captures=seen_captures),
+                _parse_pattern_sequence(er_str, seen_captures=seen_captures),
+            )
+        )
 
     return SoundRuleAST(
         target=target_elems,
         replacement=replacement,
         left_env=left_env,
         right_env=right_env,
+        exceptions=tuple(exceptions),
         raw=stripped,
     )
 
@@ -585,48 +775,142 @@ def parse_sound_rules(text: str) -> list[SoundRuleAST]:
     return out
 
 
+def compute_metrical_stress(
+    phones: list[str],
+    stress_rule: str,
+    engine: FeatureEngine,
+    *,
+    coda_weight: Literal["heavy", "light"] = "heavy",
+    diphthongs: list[str] | tuple[str, ...] | set[str] | None = None,
+    foot_type: Literal["none", "trochaic", "iambic"] = "none",
+    foot_direction: Literal["left_to_right", "right_to_left"] = "left_to_right",
+    foot_moraic: bool = False,
+    extrametrical_edge: Literal["none", "final", "initial"] = "none",
+) -> tuple[set[int], set[int]]:
+    """Return ``(primary_vowel_indices, secondary_vowel_indices)`` honouring feet & extrametricality."""
+    explicit_primary: set[int] = set()
+    explicit_secondary: set[int] = set()
+    vowel_indices: list[int] = []
+    for idx, p in enumerate(phones):
+        if engine.matches(p, {"syl": True}):
+            vowel_indices.append(idx)
+            if p.startswith("\u02c8") or engine.matches(p, {"stress": True}):
+                explicit_primary.add(idx)
+            elif p.startswith("\u02cc") or engine.matches(p, {"secondary_stress": True}):
+                explicit_secondary.add(idx)
+        elif p.startswith("\u02c8"):
+            for j in range(idx + 1, len(phones)):
+                if engine.matches(phones[j], {"syl": True}):
+                    explicit_primary.add(j)
+                    break
+        elif p.startswith("\u02cc"):
+            for j in range(idx + 1, len(phones)):
+                if engine.matches(phones[j], {"syl": True}):
+                    explicit_secondary.add(j)
+                    break
+
+    if explicit_primary:
+        return explicit_primary, explicit_secondary
+    if stress_rule in {"none", "lexical"} or not vowel_indices:
+        return set(), explicit_secondary
+
+    syl = None
+    if foot_type != "none" and foot_moraic:
+        syl = syllabify_phones(phones, engine, coda_weight=coda_weight, diphthongs=diphthongs)
+    elif stress_rule == "weight_sensitive" and len(vowel_indices) >= 3:
+        syl = syllabify_phones(phones, engine, coda_weight=coda_weight, diphthongs=diphthongs)
+
+    visible_pos = list(range(len(vowel_indices)))
+    if len(vowel_indices) >= 2:
+        if extrametrical_edge == "final":
+            visible_pos = visible_pos[:-1]
+        elif extrametrical_edge == "initial":
+            visible_pos = visible_pos[1:]
+    visible_vowels = [vowel_indices[k] for k in visible_pos]
+
+    if not visible_vowels:
+        return {vowel_indices[0]}, explicit_secondary
+
+    if foot_type in {"trochaic", "iambic"}:
+        weights = (
+            [syl.syllable_weights[k] if k < len(syl.syllable_weights) else 1 for k in visible_pos]
+            if (foot_moraic and syl is not None)
+            else [1] * len(visible_pos)
+        )
+        feet: list[list[int]] = []
+        if foot_direction == "right_to_left":
+            j = len(visible_vowels) - 1
+            while j >= 0:
+                if foot_moraic and weights[j] >= 2:
+                    feet.append([visible_vowels[j]])
+                    j -= 1
+                elif j - 1 >= 0 and not (foot_moraic and weights[j - 1] >= 2):
+                    feet.append([visible_vowels[j - 1], visible_vowels[j]])
+                    j -= 2
+                else:
+                    feet.append([visible_vowels[j]])
+                    j -= 1
+            feet.reverse()
+        else:
+            j = 0
+            while j < len(visible_vowels):
+                if foot_moraic and weights[j] >= 2:
+                    feet.append([visible_vowels[j]])
+                    j += 1
+                elif j + 1 < len(visible_vowels) and not (foot_moraic and weights[j + 1] >= 2):
+                    feet.append([visible_vowels[j], visible_vowels[j + 1]])
+                    j += 2
+                else:
+                    feet.append([visible_vowels[j]])
+                    j += 1
+        heads = [ft[0] if foot_type == "trochaic" else ft[-1] for ft in feet if ft]
+        if not heads:
+            return {visible_vowels[0]}, explicit_secondary
+        right_primary = stress_rule in {"penultimate", "ultimate", "antepenultimate", "weight_sensitive"}
+        primary_v = heads[-1] if right_primary else heads[0]
+        sec_vs = {h for h in heads if h != primary_v} | explicit_secondary
+        return {primary_v}, sec_vs
+
+    if len(visible_vowels) == 1:
+        return {visible_vowels[0]}, explicit_secondary
+    if stress_rule == "initial":
+        return {visible_vowels[0]}, explicit_secondary
+    if stress_rule == "ultimate":
+        return {visible_vowels[-1]}, explicit_secondary
+    if stress_rule == "antepenultimate":
+        return {visible_vowels[-3] if len(visible_vowels) >= 3 else visible_vowels[0]}, explicit_secondary
+    if stress_rule == "weight_sensitive" and len(visible_vowels) >= 3 and syl is not None:
+        penult_pos = visible_pos[-2]
+        if penult_pos < len(syl.syllable_weights) and syl.syllable_weights[penult_pos] >= 2:
+            return {visible_vowels[-2]}, explicit_secondary
+        return {visible_vowels[-3]}, explicit_secondary
+    return {visible_vowels[-2]}, explicit_secondary
+
+
 def compute_stressed_vowel_indices(
     phones: list[str],
     stress_rule: str,
     engine: FeatureEngine,
     coda_weight: Literal["heavy", "light"] = "heavy",
     diphthongs: list[str] | tuple[str, ...] | set[str] | None = None,
+    foot_type: Literal["none", "trochaic", "iambic"] = "none",
+    foot_direction: Literal["left_to_right", "right_to_left"] = "left_to_right",
+    foot_moraic: bool = False,
+    extrametrical_edge: Literal["none", "final", "initial"] = "none",
 ) -> set[int]:
     """Identify stressed vowel indices via explicit marks or phonological stress_rule."""
-    explicit: set[int] = set()
-    vowel_indices: list[int] = []
-    for idx, p in enumerate(phones):
-        if engine.matches(p, {"syl": True}):
-            vowel_indices.append(idx)
-            if p.startswith("\u02c8") or engine.matches(p, {"stress": True}):
-                explicit.add(idx)
-        elif p.startswith("\u02c8"):
-            for j in range(idx + 1, len(phones)):
-                if engine.matches(phones[j], {"syl": True}):
-                    explicit.add(j)
-                    break
-
-    if explicit:
-        return explicit
-    if stress_rule in {"none", "lexical"}:
-        return set()
-    if not vowel_indices:
-        return set()
-    if len(vowel_indices) == 1:
-        return {vowel_indices[0]}
-    if stress_rule == "initial":
-        return {vowel_indices[0]}
-    if stress_rule == "ultimate":
-        return {vowel_indices[-1]}
-    if stress_rule == "antepenultimate":
-        return {vowel_indices[-3] if len(vowel_indices) >= 3 else vowel_indices[0]}
-    if stress_rule == "weight_sensitive" and len(vowel_indices) >= 3:
-        syl = syllabify_phones(phones, engine, coda_weight=coda_weight, diphthongs=diphthongs)
-        penult_idx = vowel_indices[-2]
-        if len(syl.syllable_weights) >= 2 and syl.syllable_weights[-2] >= 2:
-            return {penult_idx}
-        return {vowel_indices[-3]}
-    return {vowel_indices[-2]}
+    primary, _ = compute_metrical_stress(
+        phones,
+        stress_rule,
+        engine,
+        coda_weight=coda_weight,
+        diphthongs=diphthongs,
+        foot_type=foot_type,
+        foot_direction=foot_direction,
+        foot_moraic=foot_moraic,
+        extrametrical_edge=extrametrical_edge,
+    )
+    return primary
 
 
 def _segment_matches_literal(
@@ -733,19 +1017,42 @@ def _match_single_element(
     stressed_indices: set[int],
     engine: FeatureEngine,
     syl_analysis: SyllableAnalysis | None = None,
+    secondary_stressed_indices: set[int] | None = None,
+    alpha_env: dict[str, bool] | None = None,
+    captures: dict[int, list[str]] | None = None,
 ) -> bool:
     if idx < 0 or idx >= len(phones):
         return False
     phone = phones[idx]
+    if elem.kind == "wildcard":
+        if captures is not None and elem.capture_index is not None:
+            captures.setdefault(elem.capture_index, []).append(phone)
+        return True
+    if elem.kind == "backref":
+        if captures is None or elem.capture_index is None:
+            return False
+        bound = captures.get(elem.capture_index)
+        if not bound:
+            return False
+        return _segment_matches_literal(phone, bound[-1], engine)
     if elem.kind == "literal":
-        return _segment_matches_literal(phone, elem.literal, engine)
+        ok = _segment_matches_literal(phone, elem.literal, engine)
+        if ok and captures is not None and elem.capture_index is not None:
+            captures.setdefault(elem.capture_index, []).append(phone)
+        return ok
     if elem.kind == "set":
-        return any(_segment_matches_literal(phone, choice, engine) for choice in elem.choices)
+        ok = any(_segment_matches_literal(phone, choice, engine) for choice in elem.choices)
+        if ok and captures is not None and elem.capture_index is not None:
+            captures.setdefault(elem.capture_index, []).append(phone)
+        return ok
     if elem.kind == "features":
         for k, expected in elem.features.items():
             norm_k = engine.normalise_feature_name(k)
             if norm_k == "stress":
                 if (idx in stressed_indices) != expected:
+                    return False
+            elif norm_k == "secondary_stress":
+                if (idx in (secondary_stressed_indices or set())) != expected:
                     return False
             elif norm_k in POSITIONAL_SYLLABLE_FEATURES:
                 if syl_analysis is None:
@@ -765,8 +1072,104 @@ def _match_single_element(
             else:
                 if not engine.matches(phone, {norm_k: expected}):
                     return False
+        if elem.alpha_features:
+            p_feats = engine.get_features(phone)
+            for raw_k, (var_name, polarity) in elem.alpha_features.items():
+                norm_k = engine.normalise_feature_name(raw_k)
+                actual_val = bool(p_feats.get(norm_k, False))
+                req_var_val = actual_val if polarity else (not actual_val)
+                if alpha_env is not None:
+                    if var_name in alpha_env:
+                        if alpha_env[var_name] != req_var_val:
+                            return False
+                    else:
+                        alpha_env[var_name] = req_var_val
+        if captures is not None and elem.capture_index is not None:
+            captures.setdefault(elem.capture_index, []).append(phone)
         return True
     return False
+
+
+def _match_pattern_forward_states(
+    phones: list[str],
+    pos: int,
+    pattern: tuple[PatternElement, ...],
+    pat_idx: int,
+    stressed_indices: set[int],
+    engine: FeatureEngine,
+    boundary_set: frozenset[int] = frozenset(),
+    syl_analysis: SyllableAnalysis | None = None,
+    secondary_stressed_indices: set[int] | None = None,
+    alpha_env: dict[str, bool] | None = None,
+    captures: dict[int, list[str]] | None = None,
+    implicit_captures: list[tuple[int, int]] | None = None,
+) -> list[tuple[int, dict[str, bool], dict[int, list[str]]]]:
+    base_alpha = dict(alpha_env) if alpha_env is not None else {}
+    base_caps = {k: list(v) for k, v in captures.items()} if captures is not None else {}
+    if pat_idx == len(pattern):
+        return [(pos, base_alpha, base_caps)]
+    elem = pattern[pat_idx]
+    if elem.kind == "boundary":
+        if pos == len(phones):
+            return _match_pattern_forward_states(
+                phones, pos, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis,
+                secondary_stressed_indices, base_alpha, base_caps, implicit_captures,
+            )
+        return []
+    if elem.kind == "morpheme_boundary":
+        if pos in boundary_set or pos == len(phones):
+            return _match_pattern_forward_states(
+                phones, pos, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis,
+                secondary_stressed_indices, base_alpha, base_caps, implicit_captures,
+            )
+        return []
+    if elem.kind == "syllable_boundary":
+        if (syl_analysis is not None and pos in syl_analysis.boundaries) or pos == len(phones):
+            return _match_pattern_forward_states(
+                phones, pos, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis,
+                secondary_stressed_indices, base_alpha, base_caps, implicit_captures,
+            )
+        return []
+    if elem.repeat_star:
+        states: list[tuple[int, dict[str, bool], dict[int, list[str]]]] = []
+        cur = pos
+        run_alpha = dict(base_alpha)
+        run_caps = {k: list(v) for k, v in base_caps.items()}
+        states.extend(
+            _match_pattern_forward_states(
+                phones, cur, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis,
+                secondary_stressed_indices, run_alpha, run_caps, implicit_captures,
+            )
+        )
+        while cur < len(phones):
+            step_alpha = dict(run_alpha)
+            step_caps = {k: list(v) for k, v in run_caps.items()}
+            if not _match_single_element(
+                phones, cur, elem, stressed_indices, engine, syl_analysis,
+                secondary_stressed_indices, step_alpha, step_caps,
+            ):
+                break
+            cur += 1
+            run_alpha = step_alpha
+            run_caps = step_caps
+            states.extend(
+                _match_pattern_forward_states(
+                    phones, cur, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis,
+                    secondary_stressed_indices, run_alpha, run_caps, implicit_captures,
+                )
+            )
+        return states
+    if _match_single_element(
+        phones, pos, elem, stressed_indices, engine, syl_analysis,
+        secondary_stressed_indices, base_alpha, base_caps,
+    ):
+        if implicit_captures is not None:
+            implicit_captures.append((pos, pos + 1))
+        return _match_pattern_forward_states(
+            phones, pos + 1, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis,
+            secondary_stressed_indices, base_alpha, base_caps, implicit_captures,
+        )
+    return []
 
 
 def _match_pattern_forward(
@@ -778,51 +1181,15 @@ def _match_pattern_forward(
     engine: FeatureEngine,
     boundary_set: frozenset[int] = frozenset(),
     syl_analysis: SyllableAnalysis | None = None,
+    secondary_stressed_indices: set[int] | None = None,
 ) -> list[int]:
-    if pat_idx == len(pattern):
-        return [pos]
-    elem = pattern[pat_idx]
-    if elem.kind == "boundary":
-        if pos == len(phones):
-            return _match_pattern_forward(
-                phones, pos, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis
-            )
-        return []
-    if elem.kind == "morpheme_boundary":
-        if pos in boundary_set or pos == len(phones):
-            return _match_pattern_forward(
-                phones, pos, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis
-            )
-        return []
-    if elem.kind == "syllable_boundary":
-        if (syl_analysis is not None and pos in syl_analysis.boundaries) or pos == len(phones):
-            return _match_pattern_forward(
-                phones, pos, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis
-            )
-        return []
-    if elem.repeat_star:
-        ends: list[int] = []
-        cur = pos
-        ends.extend(
-            _match_pattern_forward(
-                phones, cur, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis
-            )
+    return [
+        end_pos
+        for end_pos, _, _ in _match_pattern_forward_states(
+            phones, pos, pattern, pat_idx, stressed_indices, engine, boundary_set, syl_analysis,
+            secondary_stressed_indices,
         )
-        while cur < len(phones) and _match_single_element(
-            phones, cur, elem, stressed_indices, engine, syl_analysis
-        ):
-            cur += 1
-            ends.extend(
-                _match_pattern_forward(
-                    phones, cur, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis
-                )
-            )
-        return ends
-    if _match_single_element(phones, pos, elem, stressed_indices, engine, syl_analysis):
-        return _match_pattern_forward(
-            phones, pos + 1, pattern, pat_idx + 1, stressed_indices, engine, boundary_set, syl_analysis
-        )
-    return []
+    ]
 
 
 def _match_pattern_backward(
@@ -834,48 +1201,204 @@ def _match_pattern_backward(
     engine: FeatureEngine,
     boundary_set: frozenset[int] = frozenset(),
     syl_analysis: SyllableAnalysis | None = None,
+    secondary_stressed_indices: set[int] | None = None,
+    alpha_env: dict[str, bool] | None = None,
+    captures: dict[int, list[str]] | None = None,
 ) -> bool:
+    base_alpha = dict(alpha_env) if alpha_env is not None else None
+    base_caps = {k: list(v) for k, v in captures.items()} if captures is not None else None
     if pat_idx < 0:
+        if alpha_env is not None and base_alpha is not None:
+            alpha_env.update(base_alpha)
+        if captures is not None and base_caps is not None:
+            captures.clear()
+            captures.update(base_caps)
         return True
     elem = pattern[pat_idx]
     if elem.kind == "boundary":
         if pos == 0:
             return _match_pattern_backward(
-                phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis
+                phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis,
+                secondary_stressed_indices, alpha_env, captures,
             )
         return False
     if elem.kind == "morpheme_boundary":
         if pos in boundary_set or pos == 0:
             return _match_pattern_backward(
-                phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis
+                phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis,
+                secondary_stressed_indices, alpha_env, captures,
             )
         return False
     if elem.kind == "syllable_boundary":
         if (syl_analysis is not None and pos in syl_analysis.boundaries) or pos == 0:
             return _match_pattern_backward(
-                phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis
+                phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis,
+                secondary_stressed_indices, alpha_env, captures,
             )
         return False
     if elem.repeat_star:
+        try_alpha = dict(base_alpha) if base_alpha is not None else None
+        try_caps = {k: list(v) for k, v in base_caps.items()} if base_caps is not None else None
         if _match_pattern_backward(
-            phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis
+            phones, pos, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis,
+            secondary_stressed_indices, try_alpha, try_caps,
         ):
+            if alpha_env is not None and try_alpha is not None:
+                alpha_env.update(try_alpha)
+            if captures is not None and try_caps is not None:
+                captures.clear()
+                captures.update(try_caps)
             return True
         cur = pos
-        while cur > 0 and _match_single_element(
-            phones, cur - 1, elem, stressed_indices, engine, syl_analysis
-        ):
-            cur -= 1
-            if _match_pattern_backward(
-                phones, cur, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis
+        run_alpha = dict(base_alpha) if base_alpha is not None else None
+        run_caps = {k: list(v) for k, v in base_caps.items()} if base_caps is not None else None
+        while cur > 0:
+            step_alpha = dict(run_alpha) if run_alpha is not None else None
+            step_caps = {k: list(v) for k, v in run_caps.items()} if run_caps is not None else None
+            if not _match_single_element(
+                phones, cur - 1, elem, stressed_indices, engine, syl_analysis,
+                secondary_stressed_indices, step_alpha, step_caps,
             ):
+                break
+            cur -= 1
+            run_alpha = step_alpha
+            run_caps = step_caps
+            try_alpha = dict(run_alpha) if run_alpha is not None else None
+            try_caps = {k: list(v) for k, v in run_caps.items()} if run_caps is not None else None
+            if _match_pattern_backward(
+                phones, cur, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis,
+                secondary_stressed_indices, try_alpha, try_caps,
+            ):
+                if alpha_env is not None and try_alpha is not None:
+                    alpha_env.update(try_alpha)
+                if captures is not None and try_caps is not None:
+                    captures.clear()
+                    captures.update(try_caps)
                 return True
         return False
-    if pos > 0 and _match_single_element(phones, pos - 1, elem, stressed_indices, engine, syl_analysis):
-        return _match_pattern_backward(
-            phones, pos - 1, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis
-        )
+    if pos > 0 and _match_single_element(
+        phones, pos - 1, elem, stressed_indices, engine, syl_analysis,
+        secondary_stressed_indices, base_alpha, base_caps,
+    ):
+        if _match_pattern_backward(
+            phones, pos - 1, pattern, pat_idx - 1, stressed_indices, engine, boundary_set, syl_analysis,
+            secondary_stressed_indices, base_alpha, base_caps,
+        ):
+            if alpha_env is not None and base_alpha is not None:
+                alpha_env.update(base_alpha)
+            if captures is not None and base_caps is not None:
+                captures.clear()
+                captures.update(base_caps)
+            return True
     return False
+
+
+def _resolve_alpha_muts(
+    static_feats: dict[str, bool],
+    alpha_feats: dict[str, tuple[str, bool]],
+    alpha_env: dict[str, bool],
+) -> dict[str, bool]:
+    merged = dict(static_feats)
+    for fk, (var_name, polarity) in alpha_feats.items():
+        if var_name in alpha_env:
+            val = alpha_env[var_name]
+            merged[fk] = val if polarity else (not val)
+    return merged
+
+
+def _emit_rule_replacement(
+    phones: list[str],
+    start: int,
+    matched_end: int,
+    rule: SoundRuleAST,
+    alpha_env: dict[str, bool],
+    captures: dict[int, list[str]],
+    engine: FeatureEngine,
+) -> list[str]:
+    rep = rule.replacement
+    if rep.kind == "zero":
+        return []
+    if rep.kind == "literals":
+        if (matched_end - start) == 1 and len(rep.literals) == 1:
+            lhs_lit = (
+                rule.target[0].literal
+                if len(rule.target) == 1 and rule.target[0].kind == "literal"
+                else None
+            )
+            return [_preserve_prosody_on_literal(phones[start], lhs_lit, rep.literals[0], engine)]
+        return list(rep.literals)
+    if rep.kind == "features":
+        muts = _resolve_alpha_muts(rep.features, rep.alpha_features, alpha_env)
+        return [engine.apply_features(phones[j], muts) for j in range(start, matched_end)]
+    if rep.kind == "template":
+        emitted: list[str] = []
+        for item in rep.template_items:
+            if item.kind == "literal":
+                emitted.append(item.literal)
+            elif item.kind == "capture" and item.capture_index is not None:
+                captured = captures.get(item.capture_index, [])
+                muts = _resolve_alpha_muts(item.features, item.alpha_features, alpha_env)
+                if muts:
+                    emitted.extend(engine.apply_features(cp, muts) for cp in captured)
+                else:
+                    emitted.extend(captured)
+        return emitted
+    return []
+
+
+def _try_match_rule_at(
+    phones: list[str],
+    i: int,
+    rule: SoundRuleAST,
+    stressed: set[int],
+    sec_stressed: set[int],
+    eng: FeatureEngine,
+    bset: frozenset[int],
+    syl_analysis: SyllableAnalysis | None,
+) -> tuple[int, dict[str, bool], dict[int, list[str]]] | None:
+    states = _match_pattern_forward_states(
+        phones, i, rule.target, 0, stressed, eng, bset, syl_analysis, sec_stressed
+    )
+    has_explicit_caps = any(el.capture_index is not None for el in rule.target)
+    for end_pos, st_alpha, st_caps in states:
+        work_alpha = dict(st_alpha)
+        work_caps = {k: list(v) for k, v in st_caps.items()}
+        if not has_explicit_caps and (end_pos - i) == len(rule.target):
+            for idx_k in range(len(rule.target)):
+                work_caps.setdefault(idx_k + 1, [phones[i + idx_k]])
+        left_ok = _match_pattern_backward(
+            phones, i, rule.left_env, len(rule.left_env) - 1, stressed, eng, bset, syl_analysis,
+            sec_stressed, work_alpha, work_caps,
+        )
+        if not left_ok:
+            continue
+        right_states = _match_pattern_forward_states(
+            phones, end_pos, rule.right_env, 0, stressed, eng, bset, syl_analysis,
+            sec_stressed, work_alpha, work_caps,
+        )
+        if not right_states:
+            continue
+        _, final_alpha, final_caps = right_states[0]
+        # Exception clauses (// exc_left _ exc_right): skip match if ANY exception matches
+        blocked = False
+        for exc_left, exc_right in rule.exceptions:
+            ea = dict(final_alpha)
+            ec = {k: list(v) for k, v in final_caps.items()}
+            if _match_pattern_backward(
+                phones, i, exc_left, len(exc_left) - 1, stressed, eng, bset, syl_analysis,
+                sec_stressed, ea, ec,
+            ) and bool(
+                _match_pattern_forward_states(
+                    phones, end_pos, exc_right, 0, stressed, eng, bset, syl_analysis,
+                    sec_stressed, ea, ec,
+                )
+            ):
+                blocked = True
+                break
+        if blocked:
+            continue
+        return end_pos, final_alpha, final_caps
+    return None
 
 
 def apply_sound_rule_to_phones_with_boundaries(
@@ -887,6 +1410,10 @@ def apply_sound_rule_to_phones_with_boundaries(
     prefix_len: int = 0,
     phonotactics: PhonotacticsProfile | None = None,
     diphthongs: list[str] | tuple[str, ...] | set[str] | None = None,
+    foot_type: Literal["none", "trochaic", "iambic"] = "none",
+    foot_direction: Literal["left_to_right", "right_to_left"] = "left_to_right",
+    foot_moraic: bool = False,
+    extrametrical_edge: Literal["none", "final", "initial"] = "none",
 ) -> tuple[list[str], list[int], int]:
     """Apply a SoundRuleAST while remapping internal morpheme boundary indices and prefix length."""
     eng = engine or get_feature_engine()
@@ -895,7 +1422,16 @@ def apply_sound_rule_to_phones_with_boundaries(
     if not phones and rule.target[0].kind != "zero":
         return list(phones), [], 0
 
-    stressed = compute_stressed_vowel_indices(phones, stress_rule, eng, diphthongs=diphthongs)
+    stressed, sec_stressed = compute_metrical_stress(
+        phones,
+        stress_rule,
+        eng,
+        diphthongs=diphthongs,
+        foot_type=foot_type,
+        foot_direction=foot_direction,
+        foot_moraic=foot_moraic,
+        extrametrical_edge=extrametrical_edge,
+    )
     syl_analysis = (
         syllabify_phones(phones, eng, phonotactics, diphthongs=diphthongs)
         if rule_uses_syllable_info(rule, eng)
@@ -913,17 +1449,36 @@ def apply_sound_rule_to_phones_with_boundaries(
         out: list[str] = []
         i = 0
         while i <= len(phones):
+            work_alpha: dict[str, bool] = {}
+            work_caps: dict[int, list[str]] = {}
             left_ok = _match_pattern_backward(
-                phones, i, rule.left_env, len(rule.left_env) - 1, stressed, eng, bset, syl_analysis
+                phones, i, rule.left_env, len(rule.left_env) - 1, stressed, eng, bset, syl_analysis,
+                sec_stressed, work_alpha, work_caps,
             )
-            right_ok = bool(
-                _match_pattern_forward(
-                    phones, i, rule.right_env, 0, stressed, eng, bset, syl_analysis
-                )
-            )
+            r_states = _match_pattern_forward_states(
+                phones, i, rule.right_env, 0, stressed, eng, bset, syl_analysis,
+                sec_stressed, work_alpha, work_caps,
+            ) if left_ok else []
+            blocked = False
+            if r_states:
+                _, f_alpha, f_caps = r_states[0]
+                for exc_left, exc_right in rule.exceptions:
+                    ea = dict(f_alpha)
+                    ec = {k: list(v) for k, v in f_caps.items()}
+                    if _match_pattern_backward(
+                        phones, i, exc_left, len(exc_left) - 1, stressed, eng, bset, syl_analysis,
+                        sec_stressed, ea, ec,
+                    ) and bool(
+                        _match_pattern_forward_states(
+                            phones, i, exc_right, 0, stressed, eng, bset, syl_analysis,
+                            sec_stressed, ea, ec,
+                        )
+                    ):
+                        blocked = True
+                        break
             if not right_starts_boundary:
                 old_to_new[i] = len(out)
-            if left_ok and right_ok and rule.replacement.kind == "literals":
+            if left_ok and r_states and not blocked and rule.replacement.kind == "literals":
                 out.extend(rule.replacement.literals)
             if right_starts_boundary:
                 old_to_new[i] = len(out)
@@ -941,48 +1496,17 @@ def apply_sound_rule_to_phones_with_boundaries(
     n = len(phones)
     while i < n:
         old_to_new[i] = len(out_phones)
-        ends = _match_pattern_forward(phones, i, rule.target, 0, stressed, eng, bset, syl_analysis)
-        matched_end: int | None = None
-        for end_pos in ends:
-            left_ok = _match_pattern_backward(
-                phones, i, rule.left_env, len(rule.left_env) - 1, stressed, eng, bset, syl_analysis
-            )
-            right_ok = bool(
-                _match_pattern_forward(
-                    phones, end_pos, rule.right_env, 0, stressed, eng, bset, syl_analysis
-                )
-            )
-            if left_ok and right_ok:
-                matched_end = end_pos
-                break
-
-        if matched_end is None:
+        match = _try_match_rule_at(phones, i, rule, stressed, sec_stressed, eng, bset, syl_analysis)
+        if match is None:
             out_phones.append(phones[i])
             i += 1
             continue
-
+        matched_end, final_alpha, final_caps = match
         for k in range(i + 1, matched_end):
             old_to_new[k] = len(out_phones)
-
-        if rule.replacement.kind == "zero":
-            pass
-        elif rule.replacement.kind == "literals":
-            if (matched_end - i) == 1 and len(rule.replacement.literals) == 1:
-                lhs_lit = (
-                    rule.target[0].literal
-                    if len(rule.target) == 1 and rule.target[0].kind == "literal"
-                    else None
-                )
-                out_phones.append(
-                    _preserve_prosody_on_literal(
-                        phones[i], lhs_lit, rule.replacement.literals[0], eng
-                    )
-                )
-            else:
-                out_phones.extend(rule.replacement.literals)
-        elif rule.replacement.kind == "features":
-            for j in range(i, matched_end):
-                out_phones.append(eng.apply_features(phones[j], rule.replacement.features))
+        out_phones.extend(
+            _emit_rule_replacement(phones, i, matched_end, rule, final_alpha, final_caps, eng)
+        )
         i = matched_end
     old_to_new[n] = len(out_phones)
 
@@ -993,6 +1517,186 @@ def apply_sound_rule_to_phones_with_boundaries(
     return out_phones, new_bnds, new_plen
 
 
+def apply_simultaneous_sound_rules_with_boundaries(
+    phones: list[str],
+    rules: list[SoundRuleAST] | tuple[SoundRuleAST, ...],
+    stress_rule: str = "penultimate",
+    engine: FeatureEngine | None = None,
+    morpheme_boundaries: list[int] | None = None,
+    prefix_len: int = 0,
+    phonotactics: PhonotacticsProfile | None = None,
+    diphthongs: list[str] | tuple[str, ...] | set[str] | None = None,
+    foot_type: Literal["none", "trochaic", "iambic"] = "none",
+    foot_direction: Literal["left_to_right", "right_to_left"] = "left_to_right",
+    foot_moraic: bool = False,
+    extrametrical_edge: Literal["none", "final", "initial"] = "none",
+) -> tuple[list[str], list[int], int]:
+    """Evaluate all *rules* simultaneously against the pre-block snapshot of *phones*."""
+    eng = engine or get_feature_engine()
+    in_bnds = list(morpheme_boundaries or [])
+    bset = frozenset(b for b in in_bnds if 0 < b < len(phones))
+    if not rules or not phones:
+        return list(phones), [b for b in in_bnds if 0 < b < len(phones)], prefix_len
+
+    stressed, sec_stressed = compute_metrical_stress(
+        phones,
+        stress_rule,
+        eng,
+        diphthongs=diphthongs,
+        foot_type=foot_type,
+        foot_direction=foot_direction,
+        foot_moraic=foot_moraic,
+        extrametrical_edge=extrametrical_edge,
+    )
+    needs_syl = any(rule_uses_syllable_info(r, eng) for r in rules)
+    syl_analysis = syllabify_phones(phones, eng, phonotactics, diphthongs=diphthongs) if needs_syl else None
+
+    old_to_new: dict[int, int] = {}
+    out_phones: list[str] = []
+    i = 0
+    n = len(phones)
+    while i < n:
+        old_to_new[i] = len(out_phones)
+        matched_rule: SoundRuleAST | None = None
+        matched_data: tuple[int, dict[str, bool], dict[int, list[str]]] | None = None
+        for r in rules:
+            if len(r.target) == 1 and r.target[0].kind == "zero":
+                continue
+            cand = _try_match_rule_at(phones, i, r, stressed, sec_stressed, eng, bset, syl_analysis)
+            if cand is not None:
+                matched_rule = r
+                matched_data = cand
+                break
+        if matched_rule is None or matched_data is None:
+            out_phones.append(phones[i])
+            i += 1
+            continue
+        matched_end, final_alpha, final_caps = matched_data
+        for k in range(i + 1, matched_end):
+            old_to_new[k] = len(out_phones)
+        out_phones.extend(
+            _emit_rule_replacement(phones, i, matched_end, matched_rule, final_alpha, final_caps, eng)
+        )
+        i = matched_end
+    old_to_new[n] = len(out_phones)
+
+    new_bnds = sorted(
+        {old_to_new[b] for b in in_bnds if b in old_to_new and 0 < old_to_new[b] < len(out_phones)}
+    )
+    new_plen = min(len(out_phones), old_to_new.get(prefix_len, prefix_len)) if prefix_len > 0 else 0
+    return out_phones, new_bnds, new_plen
+
+
+def apply_simultaneous_sound_rules(
+    phones: list[str],
+    rules: list[SoundRuleAST] | tuple[SoundRuleAST, ...],
+    stress_rule: str = "penultimate",
+    engine: FeatureEngine | None = None,
+    phonotactics: PhonotacticsProfile | None = None,
+    diphthongs: list[str] | tuple[str, ...] | set[str] | None = None,
+) -> list[str]:
+    """Convenience wrapper evaluating *rules* simultaneously against *phones*."""
+    out, _, _ = apply_simultaneous_sound_rules_with_boundaries(
+        phones, rules, stress_rule, engine, phonotactics=phonotactics, diphthongs=diphthongs
+    )
+    return out
+
+
+def _apply_tone_sandhi_to_tbu_sequence(
+    tbu_tones: list[str | None],
+    rules: list[ToneSandhiRule],
+    domain: Literal["word", "phrase"],
+) -> list[str | None]:
+    active = [r for r in rules if r.domain == domain]
+    if not active or not tbu_tones:
+        return list(tbu_tones)
+    orig = list(tbu_tones)
+    out = list(tbu_tones)
+    n = len(orig)
+    for idx in range(n):
+        cur_t = orig[idx]
+        if cur_t is None:
+            continue
+        left_t = "#" if idx == 0 else orig[idx - 1]
+        right_t = "#" if idx == n - 1 else orig[idx + 1]
+        for rule in active:
+            if cur_t != rule.target_tone:
+                continue
+            if rule.left_tone is not None and left_t != rule.left_tone:
+                continue
+            if rule.right_tone is not None and right_t != rule.right_tone:
+                continue
+            out[idx] = rule.replacement_tone
+            break
+    return out
+
+
+def _update_phone_tone(phone: str, new_spec: str | None, engine: FeatureEngine) -> str:
+    if new_spec is None:
+        return phone
+    if new_spec == "":
+        return engine.apply_features(phone, {"tone": False})
+    if new_spec == "downstep":
+        return engine.apply_features(phone, {"downstep": True})
+    if new_spec == "upstep":
+        return engine.apply_features(phone, {"upstep": True})
+    feat = TONE_TO_FEATURE.get(new_spec)
+    if feat:
+        return engine.apply_features(phone, {feat: True})
+    return phone
+
+
+def apply_tone_sandhi(
+    phones: list[str],
+    rules: list[ToneSandhiRule],
+    engine: FeatureEngine | None = None,
+    *,
+    domain: Literal["word", "phrase"] = "word",
+) -> list[str]:
+    """Apply declarative tone sandhi rules across tone-bearing units in *phones*."""
+    if not rules or not phones:
+        return list(phones)
+    eng = engine or get_feature_engine()
+    tbu_idxs = [i for i, p in enumerate(phones) if eng.matches(p, {"syl": True}) or eng.extract_tone(p) is not None]
+    if not tbu_idxs:
+        return list(phones)
+    orig_tones = [eng.extract_tone(phones[i]) for i in tbu_idxs]
+    new_tones = _apply_tone_sandhi_to_tbu_sequence(orig_tones, rules, domain)
+    if new_tones == orig_tones:
+        return list(phones)
+    out = list(phones)
+    for pos, phone_idx in enumerate(tbu_idxs):
+        if new_tones[pos] != orig_tones[pos]:
+            out[phone_idx] = _update_phone_tone(out[phone_idx], new_tones[pos], eng)
+    return out
+
+
+def apply_phrase_tone_sandhi(
+    word_phones: list[list[str]],
+    rules: list[ToneSandhiRule],
+    engine: FeatureEngine | None = None,
+) -> list[list[str]]:
+    """Apply phrase-domain tone sandhi across adjacent words in a rendered clause."""
+    if not rules or not word_phones:
+        return [list(w) for w in word_phones]
+    eng = engine or get_feature_engine()
+    flat_refs: list[tuple[int, int]] = []
+    flat_tones: list[str | None] = []
+    for w_i, w in enumerate(word_phones):
+        for p_i, p in enumerate(w):
+            if eng.matches(p, {"syl": True}) or eng.extract_tone(p) is not None:
+                flat_refs.append((w_i, p_i))
+                flat_tones.append(eng.extract_tone(p))
+    if not flat_tones:
+        return [list(w) for w in word_phones]
+    new_tones = _apply_tone_sandhi_to_tbu_sequence(flat_tones, rules, "phrase")
+    out = [list(w) for w in word_phones]
+    for pos, (w_i, p_i) in enumerate(flat_refs):
+        if new_tones[pos] != flat_tones[pos]:
+            out[w_i][p_i] = _update_phone_tone(out[w_i][p_i], new_tones[pos], eng)
+    return out
+
+
 def apply_sound_rule_to_phones(
     phones: list[str],
     rule: SoundRuleAST,
@@ -1000,9 +1704,22 @@ def apply_sound_rule_to_phones(
     engine: FeatureEngine | None = None,
     phonotactics: PhonotacticsProfile | None = None,
     diphthongs: list[str] | tuple[str, ...] | set[str] | None = None,
+    foot_type: Literal["none", "trochaic", "iambic"] = "none",
+    foot_direction: Literal["left_to_right", "right_to_left"] = "left_to_right",
+    foot_moraic: bool = False,
+    extrametrical_edge: Literal["none", "final", "initial"] = "none",
 ) -> list[str]:
     """Apply a single SoundRuleAST left-to-right to an IPA phone list."""
     out, _, _ = apply_sound_rule_to_phones_with_boundaries(
-        phones, rule, stress_rule, engine, phonotactics=phonotactics, diphthongs=diphthongs
+        phones,
+        rule,
+        stress_rule,
+        engine,
+        phonotactics=phonotactics,
+        diphthongs=diphthongs,
+        foot_type=foot_type,
+        foot_direction=foot_direction,
+        foot_moraic=foot_moraic,
+        extrametrical_edge=extrametrical_edge,
     )
     return out

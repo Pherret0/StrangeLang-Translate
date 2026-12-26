@@ -93,6 +93,8 @@ def affix_conditioning_matches(
     cond: str | None,
     stem_ipa: list[str] | None,
     engine: FeatureEngine | None = None,
+    *,
+    word_gen: Any = None,
 ) -> bool:
     """Evaluate conjunctive ``;``-separated ``AffixRule.conditioning_env`` clauses against *stem_ipa*."""
     if not cond or not cond.strip() or not stem_ipa:
@@ -102,32 +104,144 @@ def affix_conditioning_matches(
 
         engine = get_feature_engine()
 
-    vowels = [p for p in stem_ipa if engine.matches(p, {"syl": True})]
+    default_dir = getattr(word_gen, "harmony_direction", "progressive") if word_gen is not None else "progressive"
+    default_ctrl = getattr(word_gen, "harmony_control", "root_controlled") if word_gen is not None else "root_controlled"
+    default_neut = getattr(word_gen, "harmony_neutral_behavior", "transparent") if word_gen is not None else "transparent"
 
-    def _last_harmonic_vowel(axis: str) -> str | None:
+    vowels = [p for p in stem_ipa if engine.matches(p, {"syl": True})]
+    consonants = [p for p in stem_ipa if not engine.matches(p, {"syl": True})]
+
+    def _parse_harmony_qualifiers(raw_clause: str) -> tuple[str, str, str, str]:
+        parts = [p.strip().lower() for p in raw_clause.split(":")]
+        base_key = ":".join(parts[:2])
+        direction = default_dir
+        control = default_ctrl
+        neutral_beh = default_neut
+        for q in parts[2:]:
+            if q in {"progressive", "regressive", "bidirectional"}:
+                direction = q
+            elif q in {"dominant", "dominant_recessive"}:
+                control = "dominant_recessive"
+            elif q == "root_controlled":
+                control = "root_controlled"
+            elif q in {"opaque", "transparent"}:
+                neutral_beh = q
+        return base_key, direction, control, neutral_beh
+
+    def _vowel_harmony_class(v: str, axis: str) -> str | None:
+        f = engine.get_features(v)
+        b, _, _ = engine.split_phone(v)
+        if axis == "front_back":
+            if b in {"i", "e"} and f.get("front") and not f.get("round"):
+                return "neutral_front"
+            if b in {"a", "ɑ"} or f.get("back") or (f.get("lo") and b != "æ" and not f.get("front")):
+                return "back"
+            if f.get("front"):
+                return "front"
+            return "neutral"
+        if axis == "rounding":
+            return "round" if f.get("round") else "unround"
+        if axis == "atr":
+            if f.get("atr"):
+                return "atr"
+            if f.get("rtr") or b in {"ɪ", "ʊ", "ɛ", "ɔ", "ʏ", "œ", "ʌ", "æ", "ɑ"}:
+                return "rtr"
+            if b in {"a", "ə", "ɐ"}:
+                return "neutral_rtr"
+            if b in {"i", "u", "e", "o", "y", "ø", "ɤ", "ɯ"}:
+                return "atr"
+            return "neutral"
+        if axis == "height":
+            if f.get("hi") or f.get("near_high"):
+                return "high"
+            if b == "a":
+                return "neutral_low"
+            if f.get("mid") or f.get("lo") or f.get("near_low"):
+                return "low"
+            return "neutral"
+        if axis == "nasal":
+            return "nasal" if f.get("nasalised") else "oral"
+        if axis == "pharyngeal":
+            if b == "ə":
+                return "neutral_plain"
+            if f.get("pharyngealised") or f.get("rtr") or f.get("pharyngeal") or b in {"ɑ", "ɒ", "ɔ", "ʌ"}:
+                return "pharyngeal"
+            return "plain"
+        return None
+
+    def _scan_vowel_trigger(axis: str, direction: str, control: str, neutral_beh: str) -> str | None:
         if not vowels:
             return None
-        if axis == "front_back":
-            # Skip neutral front unrounded i/e when searching backwards for a harmonic trigger
-            for v in reversed(vowels):
-                f = engine.get_features(v)
-                b, _, _ = engine.split_phone(v)
-                if b in {"i", "e"} and f.get("front") and not f.get("round"):
-                    continue
-                if b in {"a", "ɑ"} or f.get("front") or f.get("back"):
-                    return v
-        elif axis == "atr":
-            # Skip neutral low/central vowels a/ə/ɐ when searching backwards for an ATR/RTR trigger
-            for v in reversed(vowels):
-                f = engine.get_features(v)
-                b, _, _ = engine.split_phone(v)
-                if f.get("atr") or f.get("rtr"):
-                    return v
-                if b in {"a", "ə", "ɐ"}:
-                    continue
-                if b in {"i", "u", "e", "o", "y", "ø", "ɤ", "ɯ", "ɪ", "ʊ", "ɛ", "ɔ", "ʏ", "œ", "ʌ", "æ", "ɑ"}:
-                    return v
-        return vowels[-1]
+        dominant_map = {
+            "atr": "atr",
+            "nasal": "nasal",
+            "pharyngeal": "pharyngeal",
+            "height": "high",
+            "rounding": "round",
+            "front_back": "front",
+        }
+        if control == "dominant_recessive" or direction == "bidirectional":
+            dom = dominant_map.get(axis)
+            if dom and any(_vowel_harmony_class(v, axis) == dom for v in vowels):
+                return dom
+        seq = list(reversed(vowels)) if direction == "progressive" else list(vowels)
+        for v in seq:
+            cls = _vowel_harmony_class(v, axis)
+            if cls is None:
+                continue
+            if cls.startswith("neutral"):
+                if neutral_beh == "opaque":
+                    # Opaque neutral vowel blocks earlier triggers and imposes its own surface class
+                    if cls == "neutral_front":
+                        return "front"
+                    if cls == "neutral_rtr":
+                        return "rtr"
+                    if cls == "neutral_low":
+                        return "low"
+                    if cls == "neutral_plain":
+                        return "plain"
+                    return None
+                continue
+            return cls
+        # Fallback if all vowels were neutral
+        for v in seq:
+            cls = _vowel_harmony_class(v, axis)
+            if cls == "neutral_front":
+                return "front"
+            if cls == "neutral_rtr":
+                return "rtr"
+            if cls == "neutral_low":
+                return "low"
+            if cls == "neutral_plain":
+                return "plain"
+        return None
+
+    def _scan_consonant_trigger(axis: str, direction: str) -> str | None:
+        seq = list(reversed(consonants)) if direction == "progressive" else list(consonants)
+        for c in seq:
+            f = engine.get_features(c)
+            if axis == "sibilant":
+                if f.get("strid") and (f.get("fricative") or f.get("affricate")):
+                    return "sibilant_ant" if (f.get("ant") or f.get("alveolar") or f.get("dental")) else "sibilant_post"
+            elif axis == "laryngeal":
+                if f.get("stop") or f.get("affricate"):
+                    return "laryngeal_marked" if (f.get("ejective") or f.get("sg") or f.get("breathy") or f.get("creaky")) else "laryngeal_plain"
+            elif axis == "nasal":
+                if f.get("nas"):
+                    return "nasal_c"
+                if f.get("voi") and (f.get("stop") or f.get("liquid")):
+                    return "oral_c"
+            elif axis == "liquid":
+                if f.get("lat") and not f.get("fricative"):
+                    return "lateral"
+                if f.get("rhotic") or f.get("trill") or f.get("tap"):
+                    return "rhotic"
+            elif axis == "dorsal":
+                if f.get("uvular"):
+                    return "uvular"
+                if f.get("velar"):
+                    return "velar"
+        return None
 
     for raw_clause in cond.split(";"):
         clause = raw_clause.strip()
@@ -146,44 +260,54 @@ def affix_conditioning_matches(
         elif low == "before_consonant":
             if engine.matches(stem_ipa[0], {"syl": True}):
                 return False
-        elif low in {"harmony:front", "harmony:back"}:
-            hv = _last_harmonic_vowel("front_back")
-            if hv is None:
-                continue
-            hf = engine.get_features(hv)
-            hb, _, _ = engine.split_phone(hv)
-            is_back_harmonic = (
-                hb in {"a", "ɑ"}
-                or bool(hf.get("back"))
-                or (bool(hf.get("lo")) and hb != "æ" and not hf.get("front"))
-            )
-            is_front_harmonic = (not is_back_harmonic) and bool(hf.get("front"))
-            if low == "harmony:front" and not is_front_harmonic:
-                return False
-            if low == "harmony:back" and is_front_harmonic:
-                return False
-        elif low in {"harmony:round", "harmony:unround"}:
-            hv = _last_harmonic_vowel("rounding")
-            if hv is None:
-                continue
-            hf = engine.get_features(hv)
-            if low == "harmony:round" and not hf.get("round"):
-                return False
-            if low == "harmony:unround" and hf.get("round"):
-                return False
-        elif low in {"harmony:atr", "harmony:rtr"}:
-            hv = _last_harmonic_vowel("atr")
-            if hv is None:
-                continue
-            hf = engine.get_features(hv)
-            hb, _, _ = engine.split_phone(hv)
-            is_atr = bool(hf.get("atr")) or (
-                not hf.get("rtr") and hb in {"i", "u", "e", "o", "y", "ø", "ɤ", "ɯ"}
-            )
-            if low == "harmony:atr" and not is_atr:
-                return False
-            if low == "harmony:rtr" and is_atr:
-                return False
+        elif low.startswith("harmony:"):
+            base_key, direction, control, neutral_beh = _parse_harmony_qualifiers(low)
+            h_val = base_key.split(":", 1)[1] if ":" in base_key else ""
+            if h_val in {"front", "back"}:
+                trig = _scan_vowel_trigger("front_back", direction, control, neutral_beh)
+                if trig is not None and trig != h_val:
+                    return False
+            elif h_val in {"round", "unround"}:
+                trig = _scan_vowel_trigger("rounding", direction, control, neutral_beh)
+                if trig is not None and trig != h_val:
+                    return False
+            elif h_val in {"atr", "rtr"}:
+                trig = _scan_vowel_trigger("atr", direction, control, neutral_beh)
+                if trig is not None and trig != h_val:
+                    return False
+            elif h_val in {"high", "low", "mid_low"}:
+                expected = "low" if h_val == "mid_low" else h_val
+                trig = _scan_vowel_trigger("height", direction, control, neutral_beh)
+                if trig is not None and trig != expected:
+                    return False
+            elif h_val in {"nasal", "oral"}:
+                trig = _scan_vowel_trigger("nasal", direction, control, neutral_beh)
+                if trig is not None and trig != h_val:
+                    return False
+            elif h_val in {"pharyngeal", "plain"}:
+                trig = _scan_vowel_trigger("pharyngeal", direction, control, neutral_beh)
+                if trig is not None and trig != h_val:
+                    return False
+            elif h_val in {"sibilant_ant", "sibilant_post"}:
+                trig = _scan_consonant_trigger("sibilant", direction)
+                if trig is not None and trig != h_val:
+                    return False
+            elif h_val in {"laryngeal_marked", "laryngeal_plain"}:
+                trig = _scan_consonant_trigger("laryngeal", direction)
+                if trig is not None and trig != h_val:
+                    return False
+            elif h_val in {"nasal_c", "oral_c"}:
+                trig = _scan_consonant_trigger("nasal", direction)
+                if trig is not None and trig != h_val:
+                    return False
+            elif h_val in {"lateral", "rhotic"}:
+                trig = _scan_consonant_trigger("liquid", direction)
+                if trig is not None and trig != h_val:
+                    return False
+            elif h_val in {"velar", "uvular"}:
+                trig = _scan_consonant_trigger("dorsal", direction)
+                if trig is not None and trig != h_val:
+                    return False
         elif low.startswith("final_phone:"):
             target_p = clause.split(":", 1)[1].strip()
             if stem_ipa[-1] != target_p and engine.strip_prosody(stem_ipa[-1]) != target_p:

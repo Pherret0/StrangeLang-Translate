@@ -12,6 +12,7 @@ from strangelang_translate.models.phonology import (
     TONE_TO_FEATURE,
     FeatureEngine,
     PhonologyConfig,
+    RegisterComplex,
     WordGenConfig,
     get_feature_engine,
 )
@@ -363,7 +364,7 @@ def partition_vowel_harmony(
     mode: str,
     engine: FeatureEngine | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
-    """Split vowels into ``(group_a, group_b, neutral)`` for front/back or rounding harmony."""
+    """Split vowels into ``(group_a, group_b, neutral)`` for active vowel harmony axes."""
     eng = engine or get_feature_engine()
     if mode == "front_back":
         front: list[str] = []
@@ -399,7 +400,7 @@ def partition_vowel_harmony(
     if mode == "atr":
         plus_atr: list[str] = []
         minus_atr: list[str] = []
-        neutral: list[str] = []
+        neutral = []
         for v in vowels:
             feats = eng.get_features(v)
             base, _, _ = eng.split_phone(v)
@@ -417,7 +418,154 @@ def partition_vowel_harmony(
             minus_atr = list(neutral)
             neutral = []
         return plus_atr or list(vowels), minus_atr or list(vowels), neutral
+    if mode == "height":
+        high: list[str] = []
+        mid_low: list[str] = []
+        neutral = []
+        for v in vowels:
+            feats = eng.get_features(v)
+            base, _, _ = eng.split_phone(v)
+            if feats.get("hi") or feats.get("near_high"):
+                high.append(v)
+            elif base == "a":
+                neutral.append(v)
+            elif feats.get("mid") or feats.get("lo") or feats.get("near_low"):
+                mid_low.append(v)
+            else:
+                neutral.append(v)
+        if not mid_low and neutral:
+            mid_low = list(neutral)
+            neutral = []
+        return high or list(vowels), mid_low or list(vowels), neutral
+    if mode == "nasal":
+        nas: list[str] = []
+        oral: list[str] = []
+        for v in vowels:
+            if eng.get_features(v).get("nasalised"):
+                nas.append(v)
+            else:
+                oral.append(v)
+        return nas or list(vowels), oral or list(vowels), []
+    if mode == "pharyngeal":
+        phar: list[str] = []
+        plain: list[str] = []
+        neutral = []
+        for v in vowels:
+            feats = eng.get_features(v)
+            base, _, _ = eng.split_phone(v)
+            if base == "ə":
+                neutral.append(v)
+            elif (
+                feats.get("pharyngealised")
+                or feats.get("rtr")
+                or feats.get("pharyngeal")
+                or base in {"ɑ", "ɒ", "ɔ", "ʌ"}
+            ):
+                phar.append(v)
+            else:
+                plain.append(v)
+        return phar or list(vowels), plain or list(vowels), neutral
     return list(vowels), list(vowels), []
+
+
+def partition_consonant_harmony(
+    consonants: list[str],
+    mode: str,
+    engine: FeatureEngine | None = None,
+) -> tuple[list[str], list[str], list[str]]:
+    """Split consonants into ``(group_a, group_b, neutral)`` for active consonant harmony axes."""
+    eng = engine or get_feature_engine()
+    if mode == "sibilant":
+        ant_sib: list[str] = []
+        post_sib: list[str] = []
+        neutral: list[str] = []
+        for c in consonants:
+            f = eng.get_features(c)
+            if f.get("strid") and (f.get("fricative") or f.get("affricate")):
+                if f.get("ant") or f.get("alveolar") or f.get("dental"):
+                    ant_sib.append(c)
+                else:
+                    post_sib.append(c)
+            else:
+                neutral.append(c)
+        return ant_sib, post_sib, neutral
+    if mode == "laryngeal":
+        marked: list[str] = []
+        plain: list[str] = []
+        neutral = []
+        for c in consonants:
+            f = eng.get_features(c)
+            if f.get("stop") or f.get("affricate"):
+                if f.get("ejective") or f.get("sg") or f.get("breathy") or f.get("creaky"):
+                    marked.append(c)
+                else:
+                    plain.append(c)
+            else:
+                neutral.append(c)
+        return marked, plain, neutral
+    if mode == "nasal":
+        nas: list[str] = []
+        oral: list[str] = []
+        neutral = []
+        for c in consonants:
+            f = eng.get_features(c)
+            if f.get("nas"):
+                nas.append(c)
+            elif f.get("voi") and (f.get("stop") or f.get("liquid")):
+                oral.append(c)
+            else:
+                neutral.append(c)
+        return nas, oral, neutral
+    if mode == "liquid":
+        lats: list[str] = []
+        rhos: list[str] = []
+        neutral = []
+        for c in consonants:
+            f = eng.get_features(c)
+            if f.get("lat") and not f.get("fricative"):
+                lats.append(c)
+            elif f.get("rhotic") or f.get("trill") or f.get("tap"):
+                rhos.append(c)
+            else:
+                neutral.append(c)
+        return lats, rhos, neutral
+    if mode == "dorsal":
+        vel: list[str] = []
+        uv: list[str] = []
+        neutral = []
+        for c in consonants:
+            f = eng.get_features(c)
+            if f.get("uvular"):
+                uv.append(c)
+            elif f.get("velar"):
+                vel.append(c)
+            else:
+                neutral.append(c)
+        return vel, uv, neutral
+    return list(consonants), list(consonants), []
+
+
+def apply_register_complex(
+    phone: str,
+    reg: RegisterComplex,
+    engine: FeatureEngine | None = None,
+) -> str:
+    """Apply a voice-quality + pitch + vowel-shift register complex bundle to *phone*."""
+    eng = engine or get_feature_engine()
+    muts: dict[str, bool] = {}
+    if reg.phonation == "breathy":
+        muts["breathy"] = True
+    elif reg.phonation == "creaky":
+        muts["creaky"] = True
+    elif reg.phonation == "slack":
+        muts["breathy"] = True
+    elif reg.phonation == "stiff":
+        muts["creaky"] = True
+    if reg.pitch and reg.pitch in TONE_TO_FEATURE:
+        muts[TONE_TO_FEATURE[reg.pitch]] = True
+    if reg.vowel_shift in {"raised", "lowered", "atr", "rtr"}:
+        muts[reg.vowel_shift] = True
+    return eng.apply_features(phone, muts) if muts else phone
 
 
 def _filter_phones_by_features(
@@ -522,6 +670,7 @@ def generate_syllable(
     is_final: bool = True,
     prev_had_coda: bool = False,
     allowed_vowels: list[str] | None = None,
+    allowed_consonants: list[str] | None = None,
     preferred_onsets: list[str] | None = None,
     preferred_vowels: list[str] | None = None,
     preferred_codas: list[str] | None = None,
@@ -537,7 +686,7 @@ def generate_syllable(
     overrides = wg.phoneme_weights
 
     vowels = allowed_vowels or list(phonology.vowels) or ["a", "e", "i", "o", "u"]
-    cons = list(phonology.consonants)
+    cons = allowed_consonants if allowed_consonants is not None else list(phonology.consonants)
     dis_on = set(pt.disallowed_onsets)
     dis_co = set(pt.disallowed_codas)
     onset_pool = [c for c in cons if c not in dis_on]
@@ -599,13 +748,8 @@ def generate_syllable(
                 d_w = float(overrides.get(dp, 0.45 * 2.0))
                 w_v_pool.append((dp, max(0.05, d_w)))
     nuc = _weighted_choice(rng, w_v_pool)
-    if phonology.prosody.system == "tone" and phonology.prosody.tones:
-        tone_code = rng.choice(phonology.prosody.tones)
-        feat_key = TONE_TO_FEATURE.get(tone_code)
-        if feat_key:
-            nuc = eng.apply_features(nuc, {feat_key: True})
 
-    # Coda selection
+    # Coda selection (computed before moraic TBU tone assignment so syllable weight is known)
     max_co = max(0, 2 if pt.max_coda is None else int(pt.max_coda))
     coda: list[str] = []
     co_prob = 0.48 if is_final else 0.34
@@ -642,6 +786,28 @@ def generate_syllable(
                         break
                 if not coda:
                     coda = [_weighted_choice(rng, w_pool)]
+
+    # Apply register complex if configured (E2-1), otherwise syllable/moraic TBU tone
+    if phonology.prosody.register_complexes:
+        chosen_reg = rng.choice(phonology.prosody.register_complexes)
+        nuc = apply_register_complex(nuc, chosen_reg, eng)
+    elif phonology.prosody.system == "tone" and phonology.prosody.tones:
+        tones_pool = list(phonology.prosody.tones)
+        if phonology.prosody.tbu == "mora":
+            nuc_seg = parse_segment(nuc)
+            is_heavy = (
+                nuc_seg.length in {"long", "overlong"}
+                or nuc_seg.is_diphthong
+                or (bool(coda) and phonology.coda_weight == "heavy")
+            )
+            if not is_heavy:
+                level_only = [t for t in tones_pool if len(t) == 1 or t in {"HM", "LM"}]
+                if level_only:
+                    tones_pool = level_only
+        tone_code = rng.choice(tones_pool)
+        feat_key = TONE_TO_FEATURE.get(tone_code)
+        if feat_key:
+            nuc = eng.apply_features(nuc, {feat_key: True})
 
     return onset + [nuc] + coda
 
@@ -696,8 +862,21 @@ def synthesise_word_phones(
     harm_vowels = list(vowels)
     if wg.vowel_harmony != "none":
         ga, gb, neutral = partition_vowel_harmony(vowels, wg.vowel_harmony, eng)
-        chosen_group = ga if rng.random() < 0.5 else gb
+        if wg.harmony_control == "dominant_recessive":
+            chosen_group = ga if rng.random() < 0.6 else gb
+        else:
+            chosen_group = ga if rng.random() < 0.5 else gb
         harm_vowels = list(dict.fromkeys(chosen_group + neutral)) or list(vowels)
+
+    # Select consonant harmony tier if active (E2-2)
+    harm_cons = list(cons)
+    if wg.consonant_harmony != "none":
+        ca, cb, c_neutral = partition_consonant_harmony(cons, wg.consonant_harmony, eng)
+        if ca and cb:
+            chosen_c_grp = ca if rng.random() < 0.5 else cb
+            harm_cons = list(dict.fromkeys(chosen_c_grp + c_neutral)) or list(cons)
+            onset_pool = [c for c in onset_pool if c in harm_cons] or onset_pool
+            coda_pool = [c for c in coda_pool if c in harm_cons] or coda_pool
 
     if redup and n_syl >= 2 and onset_pool and (phonology.phonotactics.max_onset is None or phonology.phonotactics.max_onset > 0):
         # Classic CV-CV nursery / onomatopoeic reduplication (e.g. mama, papa, baba)
@@ -705,7 +884,9 @@ def synthesise_word_phones(
         v_cands = [v for v in (pref_vowels or []) if v in harm_vowels] or harm_vowels
         c_pick = _weighted_choice(rng, compute_zipf_weights(on_cands, wg.phoneme_weights, eng))
         v_pick = _weighted_choice(rng, compute_zipf_weights(v_cands, wg.phoneme_weights, eng))
-        if phonology.prosody.system == "tone" and phonology.prosody.tones:
+        if phonology.prosody.register_complexes:
+            v_pick = apply_register_complex(v_pick, rng.choice(phonology.prosody.register_complexes), eng)
+        elif phonology.prosody.system == "tone" and phonology.prosody.tones:
             t_feat = TONE_TO_FEATURE.get(rng.choice(phonology.prosody.tones))
             if t_feat:
                 v_pick = eng.apply_features(v_pick, {t_feat: True})
@@ -714,7 +895,8 @@ def synthesise_word_phones(
             phones.extend(
                 generate_syllable(
                     phonology, rng, is_initial=False, is_final=True,
-                    prev_had_coda=False, allowed_vowels=harm_vowels, engine=eng,
+                    prev_had_coda=False, allowed_vowels=harm_vowels,
+                    allowed_consonants=harm_cons, engine=eng,
                 )
             )
     else:
@@ -728,6 +910,7 @@ def synthesise_word_phones(
                 is_final=(idx == n_syl - 1),
                 prev_had_coda=prev_coda,
                 allowed_vowels=harm_vowels,
+                allowed_consonants=harm_cons,
                 preferred_onsets=pref_onsets if idx == 0 or profile is not None else None,
                 preferred_vowels=pref_vowels,
                 preferred_codas=pref_codas if idx == n_syl - 1 else None,

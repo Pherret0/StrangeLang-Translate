@@ -16,7 +16,11 @@ from strangelang_translate.models.segment import (
     CHAO_TO_TONE,
     DIACRITIC_TO_TONE,
     DOWNSTEP_CHAR as _DOWNSTEP_CHAR,
+    EXTENDED_DIACRITIC_TO_TONE,
+    EXTENDED_TONE_TO_DIACRITIC,
     FEATURE_TO_TONE,
+    GLOBAL_FALL_CHAR as _GLOBAL_FALL_CHAR,
+    GLOBAL_RISE_CHAR as _GLOBAL_RISE_CHAR,
     PRE_GESTURE_CHARS as _PRE_GESTURE_CHARS,
     RELEASE_MOD_CHARS as _RELEASE_MOD_CHARS,
     SEGMENTAL_MODIFIER_NAMES as _SEGMENTAL_MODIFIER_NAMES,
@@ -29,6 +33,7 @@ from strangelang_translate.models.segment import (
     TONE_TO_CHAO,
     TONE_TO_DIACRITIC,
     TONE_TO_FEATURE,
+    UPSTEP_CHAR as _UPSTEP_CHAR,
     Segment,
     flags_to_segment,
     normalise_ipa_symbol,
@@ -50,7 +55,9 @@ _MODIFIER_CHARS = {
     "\u02bc": "ejective",     # ʼ
     "\u0325": "devoiced",     # combining ring below
 }
-_TOP_PROSODY_CONFLICTS = frozenset({"\u0301", "\u0300", "\u0302", "\u0304", "\u030c", "\u1dc8", "\u1dc9"})
+_TOP_PROSODY_CONFLICTS = frozenset({
+    "\u0301", "\u0300", "\u0302", "\u0304", "\u030c", "\u030b", "\u030f", "\u1dc8", "\u1dc9",
+})
 _ACCENT_DIACRITIC_ORDER: tuple[str, ...] = ("\u0301", "\u0300", "\u0302", "\u030c")
 _LATIN_VOWEL_BASES = frozenset("aeiouyæøœAEIOUYÆØŒ")
 
@@ -162,16 +169,26 @@ _FEATURE_ALIASES: dict[str, str] = {
     "tap": "tap",
     "stress": "stress",
     "stressed": "stress",
+    "secondary_stress": "secondary_stress",
+    "sec_stress": "secondary_stress",
     "tone": "tone",
     "tonal": "tone",
     "high_tone": "high_tone",
     "h_tone": "high_tone",
     "tone_h": "high_tone",
     "htone": "high_tone",
+    "high_mid_tone": "high_mid_tone",
+    "hm_tone": "high_mid_tone",
+    "tone_hm": "high_mid_tone",
+    "mid_high_tone": "high_mid_tone",
     "mid_tone": "mid_tone",
     "m_tone": "mid_tone",
     "tone_m": "mid_tone",
     "mtone": "mid_tone",
+    "low_mid_tone": "low_mid_tone",
+    "lm_tone": "low_mid_tone",
+    "tone_lm": "low_mid_tone",
+    "mid_low_tone": "low_mid_tone",
     "low_tone": "low_tone",
     "l_tone": "low_tone",
     "tone_l": "low_tone",
@@ -194,6 +211,7 @@ _FEATURE_ALIASES: dict[str, str] = {
     "tone_lhl": "peaking_tone",
     "downstep": "downstep",
     "pitch_drop": "downstep",
+    "upstep": "upstep",
     "onset": "onset",
     "coda": "coda",
     "nucleus": "nucleus",
@@ -313,11 +331,33 @@ CapitalisationPolicy = Literal[
 PronounCapitalisation = Literal["none", "formal", "first_person", "both"]
 
 
+class ToneSandhiRule(BaseModel):
+    """Declarative word- or phrase-domain tone sandhi rule."""
+
+    target_tone: str
+    replacement_tone: str
+    left_tone: str | None = None
+    right_tone: str | None = None
+    domain: Literal["word", "phrase"] = "word"
+
+
+class RegisterComplex(BaseModel):
+    """Voice-quality + pitch + vowel-height register bundle (e.g. Khmer / Mon / Chong)."""
+
+    name: str
+    phonation: Literal["modal", "breathy", "creaky", "stiff", "slack"] = "modal"
+    pitch: str | None = None
+    vowel_shift: Literal["none", "raised", "lowered", "atr", "rtr"] = "none"
+
+
 class ProsodyConfig(BaseModel):
     """Language-level prosody configuration covering stress, pitch accent, downstep, and tone."""
 
     system: ProsodySystem = "stress"
     tones: list[str] = Field(default_factory=list)
+    tbu: Literal["syllable", "mora"] = "syllable"
+    tone_sandhi_rules: list[ToneSandhiRule] = Field(default_factory=list)
+    register_complexes: list[RegisterComplex] = Field(default_factory=list)
     accent_classes: list[str] = Field(default_factory=lambda: ["1", "2"])
     default_accent: str = "1"
     affix_accent_interaction: bool = True
@@ -325,6 +365,10 @@ class ProsodyConfig(BaseModel):
     ipa_accent_style: IPAAccentStyle = "superscript"
     orthography_marking: ProsodyOrthographyMarking = "auto"
     orthography_markers: dict[str, str] = Field(default_factory=dict)
+
+    def uses_extended_tone_levels(self) -> bool:
+        """Return True when the active tone inventory uses 4/5-level tones (HM or LM)."""
+        return bool({"HM", "LM"} & set(self.tones))
 
     def effective_orthography_marking(self) -> Literal["unmarked", "diacritics", "numbers", "custom"]:
         """Resolve ``'auto'`` to the default marking policy for the active prosodic system."""
@@ -336,6 +380,15 @@ class ProsodyConfig(BaseModel):
         return (
             self.system,
             tuple(self.tones),
+            self.tbu,
+            tuple(
+                (r.target_tone, r.replacement_tone, r.left_tone, r.right_tone, r.domain)
+                for r in self.tone_sandhi_rules
+            ),
+            tuple(
+                (r.name, r.phonation, r.pitch, r.vowel_shift)
+                for r in self.register_complexes
+            ),
             tuple(self.accent_classes),
             self.default_accent,
             self.affix_accent_interaction,
@@ -907,6 +960,7 @@ class IPASegmenter:
                 ch in _MODIFIER_CHARS
                 or ch in _CHAO_CHARS
                 or ch == _DOWNSTEP_CHAR
+                or ch == _UPSTEP_CHAR
                 or ch in _RELEASE_MOD_CHARS
                 or ch in _TONE_DIACRITIC_CHARS
                 or ch in {"\u02d1", "\u02de", "\u02e0", "\u02e4"}
@@ -922,7 +976,7 @@ class IPASegmenter:
             if ch in _SUPERSCRIPT_CHARS:
                 i += 1
                 continue
-            if ch in {".", " ", "|"}:
+            if ch in {".", " ", "|", _GLOBAL_RISE_CHAR, _GLOBAL_FALL_CHAR}:
                 i += 1
                 continue
 
@@ -1005,8 +1059,10 @@ class FeatureEngine:
             | set(_SEGMENTAL_MODIFIER_NAMES)
             | {
                 "stress",
+                "secondary_stress",
                 "tone",
                 "downstep",
+                "upstep",
                 "liquid",
                 "half_long",
                 "extra_short",
@@ -1037,12 +1093,18 @@ class FeatureEngine:
         return parse_segment(phone).canonical_str(include_prosody=False)
 
     @staticmethod
-    def format_phone_ipa(phone: str, ipa_tone_style: IPAToneStyle = "chao") -> str:
+    def format_phone_ipa(
+        phone: str,
+        ipa_tone_style: IPAToneStyle = "chao",
+        extended_tone_levels: bool = False,
+    ) -> str:
         """Format a single phone token using Chao tone letters or combining tone diacritics."""
         seg = parse_segment(phone)
-        if seg.tone is None and not seg.downstep:
-            return seg.canonical_str(ipa_tone_style=ipa_tone_style, include_prosody=True)
-        return seg.canonical_str(ipa_tone_style=ipa_tone_style, include_prosody=True)
+        return seg.canonical_str(
+            ipa_tone_style=ipa_tone_style,
+            include_prosody=True,
+            extended_tone_levels=extended_tone_levels,
+        )
 
     @staticmethod
     def compose_phone(base: str, flags: dict[str, bool], stress: str = "") -> str:
@@ -1090,8 +1152,10 @@ class FeatureEngine:
         feats["creaky"] = "creaky" in mods
         feats["rhoticised"] = "rhoticised" in mods
         feats["stress"] = seg.stress == "primary"
+        feats["secondary_stress"] = seg.stress == "secondary"
         feats["tone"] = seg.tone is not None
         feats["downstep"] = seg.downstep
+        feats["upstep"] = seg.upstep
         for tk in _TONE_FEATURE_KEYS:
             feats[tk] = False
         if seg.tone is not None:
@@ -1154,6 +1218,7 @@ class FeatureEngine:
         target_length = seg.length
         target_tone = seg.tone
         target_downstep = seg.downstep
+        target_upstep = seg.upstep
         target_stress = seg.stress
 
         # Segmental modifier / suprasegmental mutations handled directly on the Segment AST
@@ -1217,8 +1282,12 @@ class FeatureEngine:
 
         if "stress" in norm_muts:
             target_stress = "primary" if norm_muts["stress"] else ""
+        if "secondary_stress" in norm_muts:
+            target_stress = "secondary" if norm_muts["secondary_stress"] else ("" if target_stress == "secondary" else target_stress)
         if "downstep" in norm_muts:
             target_downstep = bool(norm_muts["downstep"])
+        if "upstep" in norm_muts:
+            target_upstep = bool(norm_muts["upstep"])
 
         if "tone" in norm_muts and not norm_muts["tone"]:
             target_tone = None
@@ -1244,6 +1313,7 @@ class FeatureEngine:
                     length=target_length,
                     tone=target_tone,
                     downstep=target_downstep,
+                    upstep=target_upstep,
                     stress=target_stress,
                 ).canonical_str(ipa_tone_style="chao", include_prosody=True)
 
@@ -1264,8 +1334,10 @@ class FeatureEngine:
                 "extra_short",
                 "rtr",
                 "stress",
+                "secondary_stress",
                 "tone",
                 "downstep",
+                "upstep",
                 "sg",
                 "onset",
                 "coda",
@@ -1282,6 +1354,7 @@ class FeatureEngine:
                 length=target_length,
                 tone=target_tone,
                 downstep=target_downstep,
+                upstep=target_upstep,
                 stress=target_stress,
             ).canonical_str(ipa_tone_style="chao", include_prosody=True)
 
@@ -1338,8 +1411,10 @@ class FeatureEngine:
                 set(_SEGMENTAL_MODIFIER_NAMES)
                 | {
                     "stress",
+                    "secondary_stress",
                     "tone",
                     "downstep",
+                    "upstep",
                     "liquid",
                     "half_long",
                     "extra_short",
@@ -1378,6 +1453,7 @@ class FeatureEngine:
             length=target_length,
             tone=target_tone,
             downstep=target_downstep,
+            upstep=target_upstep,
             stress=target_stress,
         ).canonical_str(ipa_tone_style="chao", include_prosody=True)
 
@@ -1467,7 +1543,15 @@ class WordGenConfig(BaseModel):
     root_id: str = "proto"
     require_onset: bool = False
     allow_hiatus: bool = False
-    vowel_harmony: Literal["none", "front_back", "rounding", "atr"] = "none"
+    vowel_harmony: Literal[
+        "none", "front_back", "rounding", "atr", "height", "nasal", "pharyngeal"
+    ] = "none"
+    harmony_direction: Literal["progressive", "regressive", "bidirectional"] = "progressive"
+    harmony_control: Literal["root_controlled", "dominant_recessive"] = "root_controlled"
+    harmony_neutral_behavior: Literal["transparent", "opaque"] = "transparent"
+    consonant_harmony: Literal[
+        "none", "sibilant", "laryngeal", "nasal", "liquid", "dorsal"
+    ] = "none"
     min_syllables: int = 1
     max_syllables: int = 3
     phoneme_weights: dict[str, float] = Field(default_factory=dict)
@@ -1507,6 +1591,10 @@ class PhonologyConfig(BaseModel):
                 out.append(r)
         return out
     stress_rule: StressRule = "penultimate"
+    foot_type: Literal["none", "trochaic", "iambic"] = "none"
+    foot_direction: Literal["left_to_right", "right_to_left"] = "left_to_right"
+    foot_moraic: bool = False
+    extrametrical_edge: Literal["none", "final", "initial"] = "none"
     prosody: ProsodyConfig = Field(default_factory=ProsodyConfig)
     loan_normalisation: WordNormalisationConfig = Field(default_factory=WordNormalisationConfig)
     compound_normalisation: WordNormalisationConfig = Field(default_factory=WordNormalisationConfig)
@@ -1604,7 +1692,11 @@ class PhonologyConfig(BaseModel):
 
     def format_ipa(self, phones: list[str], accent: str | None = None) -> str:
         """Format a phone sequence into display IPA respecting prosody tone & accent styles."""
-        formatted = [_ENGINE.format_phone_ipa(p, self.prosody.ipa_tone_style) for p in phones]
+        ext_levels = self.prosody.uses_extended_tone_levels()
+        formatted = [
+            _ENGINE.format_phone_ipa(p, self.prosody.ipa_tone_style, extended_tone_levels=ext_levels)
+            for p in phones
+        ]
         if not formatted:
             return ""
         if self.prosody.system == "pitch_accent" and accent:
@@ -1738,6 +1830,11 @@ class PhonologyConfig(BaseModel):
         sys_kind = self.prosody.system
         if eff == "diacritics":
             if sys_kind == "tone":
+                t_map = (
+                    EXTENDED_TONE_TO_DIACRITIC
+                    if self.prosody.uses_extended_tone_levels()
+                    else TONE_TO_DIACRITIC
+                )
                 for p_idx, p in enumerate(phones):
                     t_code = _ENGINE.extract_tone(p)
                     if t_code is None:
@@ -1745,7 +1842,7 @@ class PhonologyConfig(BaseModel):
                     c_idx = _phone_to_chunk_idx(p_idx)
                     if c_idx is not None:
                         chunks[c_idx] = self._add_vowel_diacritic(
-                            chunks[c_idx], TONE_TO_DIACRITIC[t_code]
+                            chunks[c_idx], t_map[t_code]
                         )
             elif sys_kind == "pitch_accent" and accent:
                 from strangelang_translate.runtime.sound_eval import compute_stressed_vowel_indices
@@ -2116,7 +2213,12 @@ class PhonologyConfig(BaseModel):
                             cands_seqs.append(([normalise_ipa_symbol(stripped)], 0))
                     for seq, prio in cands_seqs:
                         if self.prosody.system == "tone":
-                            t_code = DIACRITIC_TO_TONE.get(tone_parts[-1])
+                            d_map = (
+                                EXTENDED_DIACRITIC_TO_TONE
+                                if self.prosody.uses_extended_tone_levels()
+                                else DIACRITIC_TO_TONE
+                            )
+                            t_code = d_map.get(tone_parts[-1])
                             if t_code is not None:
                                 seq = _apply_tone_to_phones(seq, t_code)
                         elif self.prosody.system == "pitch_drop" and "\u0301" in tone_parts and seq:
