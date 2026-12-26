@@ -17,10 +17,14 @@ from strangelang_translate.models.lexicon import (
 from strangelang_translate.models.morphosyntax import (
     AffixRule,
     MorphParadigm,
+    affix_conditioning_matches,
     apply_infix_to_stem,
     normalise_accent_effect,
     resolve_irregular_form,
 )
+
+# Paradigms exceeding this estimated cell count stay rule-based (sparse overrides only)
+EAGER_MATERIALISE_CELL_LIMIT = 64
 from strangelang_translate.models.phonology import (
     TONE_TO_FEATURE,
     FeatureEngine,
@@ -336,6 +340,7 @@ def select_grouped_affix_rules_full(
     paradigm: MorphParadigm,
     target_features: dict[str, str],
     only_uncovered: bool = False,
+    stem_ipa: list[str] | None = None,
 ) -> tuple[list[AffixRule], list[AffixRule], list[AffixRule]]:
     """Select winning prefix, infix, and suffix AffixRule objects ordered outwardly from the stem."""
     eff = dict(target_features)
@@ -353,12 +358,18 @@ def select_grouped_affix_rules_full(
             continue
         if only_uncovered and not any(k in eff for k in rule.features):
             continue
-        if rule.matches(eff):
-            slot_candidates.setdefault((rule.position, rule.slot), []).append(rule)
+        if not rule.matches(eff):
+            continue
+        if stem_ipa and rule.conditioning_env and not affix_conditioning_matches(rule.conditioning_env, stem_ipa):
+            continue
+        slot_candidates.setdefault((rule.position, rule.slot), []).append(rule)
 
     selected: list[AffixRule] = []
     for (_, _), rules in sorted(slot_candidates.items(), key=lambda item: item[0]):
-        rules.sort(key=lambda r: (len(r.features), 1 if r.ipa else 0), reverse=True)
+        rules.sort(
+            key=lambda r: (len(r.features), 1 if r.conditioning_env else 0, 1 if r.ipa else 0),
+            reverse=True,
+        )
         selected.append(rules[0])
 
     # Prefixes order outwardly from stem: highest slot outermost, slot 1 closest to stem (3-2-1-STEM)
@@ -428,14 +439,14 @@ def assemble_cell_with_boundaries(
             return list(base_ipa), [], 0
         extra_feats = {k: v for k, v in merged.items() if k not in covered}
         pref_rules, infix_rules, suf_rules = select_grouped_affix_rules_full(
-            paradigm, extra_feats, only_uncovered=True
+            paradigm, extra_feats, only_uncovered=True, stem_ipa=base_ipa
         )
         stem = list(base_ipa)
     else:
-        pref_rules, infix_rules, suf_rules = select_grouped_affix_rules_full(
-            paradigm, merged, only_uncovered=False
-        )
         stem = paradigm.extract_stem(lex)
+        pref_rules, infix_rules, suf_rules = select_grouped_affix_rules_full(
+            paradigm, merged, only_uncovered=False, stem_ipa=stem
+        )
 
     stem_bnds: list[int] = []
     if infix_rules:
@@ -489,8 +500,9 @@ def _compute_bundle_pitch_accent(
     if not prosody.affix_accent_interaction:
         return lex.prosody_accent
     merged = {**lex.inherent_features, **bundle}
+    stem_ipa = paradigm.extract_stem(lex)
     pref_rules, infix_rules, suf_rules = select_grouped_affix_rules_full(
-        paradigm, merged, only_uncovered=False
+        paradigm, merged, only_uncovered=False, stem_ipa=stem_ipa
     )
     for r in reversed(suf_rules):
         eff = normalise_accent_effect(r.accent_effect)
@@ -512,9 +524,22 @@ def materialise_lexeme_forms(
     paradigm: MorphParadigm,
     overwrite: bool = False,
     prosody: ProsodyConfig | None = None,
+    *,
+    force_eager: bool = False,
 ) -> None:
-    """Populate ``lex.forms``, ``form_boundaries``, ``form_prefix_lens``, and ``form_accents``."""
+    """Populate ``lex.forms``, ``form_boundaries``, ``form_prefix_lens``, and ``form_accents``.
+
+    For large paradigms (> ``EAGER_MATERIALISE_CELL_LIMIT`` estimated cells), leaves ``lex.forms``
+    sparse and relies on lazy rule-based inflection unless *force_eager* is True (C1-6).
+    """
     if not paradigm.affixes:
+        return
+    if not force_eager and paradigm.estimated_cell_count() > EAGER_MATERIALISE_CELL_LIMIT:
+        if overwrite:
+            lex.forms.clear()
+            lex.form_boundaries.clear()
+            lex.form_prefix_lens.clear()
+            lex.form_accents.clear()
         return
     if overwrite:
         lex.forms.clear()
@@ -537,6 +562,39 @@ def materialise_lexeme_forms(
             acc = _compute_bundle_pitch_accent(lex, paradigm, b, prosody)
             if acc is not None:
                 lex.form_accents[fkey] = acc
+
+
+def prune_redundant_lexeme_forms(state: LanguageState) -> int:
+    """Drop materialised ``lex.forms`` cells identical to rule-based synthesis (sparse override storage)."""
+    from strangelang_translate.models.lexicon import parse_feature_key
+
+    removed = 0
+    prosody = state.phonology.prosody
+    stress_rule = state.phonology.stress_rule
+    for lex in state.lexicon.values():
+        if not lex.forms:
+            continue
+        par = state.get_paradigm(lex.pos, lex.inflection_class)
+        if par is None or not par.affixes:
+            continue
+        for fkey in list(lex.forms.keys()):
+            bundle = parse_feature_key(fkey)
+            rule_ipa, _, _ = assemble_cell_with_boundaries(
+                lex, par, bundle, stress_rule=stress_rule, prosody=prosody
+            )
+            if lex.forms[fkey] != rule_ipa:
+                continue
+            rule_acc = _compute_bundle_pitch_accent(lex, par, bundle, prosody) if prosody.system == "pitch_accent" else None
+            if lex.form_accents.get(fkey) != rule_acc:
+                continue
+            lex.forms.pop(fkey, None)
+            lex.form_boundaries.pop(fkey, None)
+            lex.form_prefix_lens.pop(fkey, None)
+            # Keep non-default per-cell accent overrides intact on form_accents
+            if fkey in lex.form_accents and lex.form_accents[fkey] == lex.prosody_accent:
+                lex.form_accents.pop(fkey, None)
+            removed += 1
+    return removed
 
 
 def stem_matches_conditioning(stem: list[str], cond: str, engine: FeatureEngine) -> bool:

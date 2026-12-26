@@ -72,7 +72,7 @@ class SoundRuleAST:
 
 @dataclass(frozen=True)
 class SyllableAnalysis:
-    """Computed syllable boundaries and segment-position sets for a phone sequence."""
+    """Computed syllable boundaries, segment-position sets, and moraic weights for a phone sequence."""
 
     boundaries: frozenset[int] = field(default_factory=frozenset)
     onset_indices: frozenset[int] = field(default_factory=frozenset)
@@ -80,9 +80,17 @@ class SyllableAnalysis:
     coda_indices: frozenset[int] = field(default_factory=frozenset)
     open_syllable_indices: frozenset[int] = field(default_factory=frozenset)
     closed_syllable_indices: frozenset[int] = field(default_factory=frozenset)
+    syllable_weights: tuple[int, ...] = ()
 
 
 _EMPTY_SYLLABLE_ANALYSIS = SyllableAnalysis()
+
+_HARMONIC_STOP_ORDER: dict[str, int] = {
+    "p": 0, "b": 0, "p͡f": 0, "b͡v": 0,
+    "t": 1, "d": 1, "t͡s": 1, "d͡z": 1, "t͡ʃ": 1, "d͡ʒ": 1,
+    "c": 2, "ɟ": 2, "t͡ɕ": 2, "d͡ʑ": 2,
+    "k": 3, "ɡ": 3, "g": 3, "q": 4, "ɢ": 4,
+}
 
 
 def _sonority_rank(phone: str, engine: FeatureEngine) -> int:
@@ -99,17 +107,43 @@ def _sonority_rank(phone: str, engine: FeatureEngine) -> int:
     return 3
 
 
-def _valid_sonority_onset(run: list[str], engine: FeatureEngine) -> bool:
+def _valid_sonority_onset(
+    run: list[str],
+    engine: FeatureEngine,
+    *,
+    allow_s_clusters: bool = False,
+    allow_harmonic_clusters: bool = False,
+) -> bool:
     if len(run) <= 1:
         return True
     ranks = [_sonority_rank(p, engine) for p in run]
-    return all(ranks[i] < ranks[i + 1] for i in range(len(ranks) - 1))
+    if all(ranks[i] < ranks[i + 1] for i in range(len(ranks) - 1)):
+        return True
+    # SSP-violating s-clusters (sibilant fricative + voiceless stop + rising sonority tail, e.g. sp, str, ʃpl)
+    if allow_s_clusters and len(run) >= 2 and engine.matches(run[0], {"strid": True, "fricative": True}):
+        rest_ok = len(run) == 2 or all(ranks[i] < ranks[i + 1] for i in range(1, len(ranks) - 1))
+        if rest_ok and engine.matches(run[1], {"stop": True, "voi": False}):
+            return True
+    # Georgian-style front-to-back harmonic stop/affricate clusters (e.g. pt, tk, bd, t͡sk)
+    if allow_harmonic_clusters:
+        stop_ranks: list[int] = []
+        for p in run:
+            base, _, _ = engine.split_phone(p)
+            sr = _HARMONIC_STOP_ORDER.get(base)
+            if sr is None:
+                stop_ranks = []
+                break
+            stop_ranks.append(sr)
+        if len(stop_ranks) == len(run) and all(stop_ranks[i] < stop_ranks[i + 1] for i in range(len(stop_ranks) - 1)):
+            return True
+    return False
 
 
 def syllabify_phones(
     phones: list[str],
     engine: FeatureEngine,
     phonotactics: PhonotacticsProfile | None = None,
+    coda_weight: Literal["heavy", "light"] = "heavy",
 ) -> SyllableAnalysis:
     """Syllabify *phones* using Sonority-Guided Maximal Onset respecting *phonotactics*."""
     vowel_idxs = [i for i, p in enumerate(phones) if engine.matches(p, {"syl": True})]
@@ -133,6 +167,8 @@ def syllabify_phones(
 
     internal_boundaries: list[int] = []
     has_pt = phonotactics is not None and phonotactics.has_constraints()
+    allow_s = bool(phonotactics and phonotactics.allow_s_clusters)
+    allow_harm = bool(phonotactics and phonotactics.allow_harmonic_clusters)
     for k in range(len(vowel_idxs) - 1):
         c_start = vowel_idxs[k] + 1
         c_end = vowel_idxs[k + 1]
@@ -158,7 +194,15 @@ def syllabify_phones(
                 if (
                     phonotactics._coda_ok(coda_part, engine)
                     and phonotactics._onset_ok(onset_part, engine)
-                    and (not require_ssp or _valid_sonority_onset(onset_part, engine))
+                    and (
+                        not require_ssp
+                        or _valid_sonority_onset(
+                            onset_part,
+                            engine,
+                            allow_s_clusters=allow_s,
+                            allow_harmonic_clusters=allow_harm,
+                        )
+                    )
                 ):
                     chosen_s = s
                     break
@@ -173,7 +217,12 @@ def syllabify_phones(
         # Fallback / unconstrained: smallest s with rising-sonority onset
         if chosen_s is None:
             for s in range(len(run) + 1):
-                if _valid_sonority_onset(run[s:], engine):
+                if _valid_sonority_onset(
+                    run[s:],
+                    engine,
+                    allow_s_clusters=allow_s,
+                    allow_harmonic_clusters=allow_harm,
+                ):
                     chosen_s = s
                     break
         if chosen_s is None:
@@ -187,6 +236,7 @@ def syllabify_phones(
     closed_idxs: set[int] = set()
 
     bounds_edges = [0, *internal_boundaries, len(phones)]
+    weights: list[int] = []
     for k, v_idx in enumerate(vowel_idxs):
         start = bounds_edges[k]
         end = bounds_edges[k + 1]
@@ -201,6 +251,13 @@ def syllabify_phones(
         target_set = closed_idxs if has_coda else open_idxs
         for idx in range(start, end):
             target_set.add(idx)
+        # Moraic weight: long vowel or diphthong = 2, short vowel/syllabic C = 1, +1 if closed & coda_weight=="heavy"
+        nuc_seg = parse_segment(phones[v_idx])
+        has_offglide = any(offglide_of.get(idx) == v_idx for idx in range(start, end))
+        mora = 2 if (nuc_seg.length in {"long", "overlong"} or nuc_seg.is_diphthong or has_offglide) else 1
+        if has_coda and coda_weight == "heavy":
+            mora += 1
+        weights.append(mora)
 
     return SyllableAnalysis(
         boundaries=frozenset(internal_boundaries),
@@ -209,6 +266,7 @@ def syllabify_phones(
         coda_indices=frozenset(codas),
         open_syllable_indices=frozenset(open_idxs),
         closed_syllable_indices=frozenset(closed_idxs),
+        syllable_weights=tuple(weights),
     )
 
 
@@ -495,7 +553,10 @@ def parse_sound_rules(text: str) -> list[SoundRuleAST]:
 
 
 def compute_stressed_vowel_indices(
-    phones: list[str], stress_rule: str, engine: FeatureEngine
+    phones: list[str],
+    stress_rule: str,
+    engine: FeatureEngine,
+    coda_weight: Literal["heavy", "light"] = "heavy",
 ) -> set[int]:
     """Identify stressed vowel indices via explicit marks or phonological stress_rule."""
     explicit: set[int] = set()
@@ -526,12 +587,9 @@ def compute_stressed_vowel_indices(
     if stress_rule == "antepenultimate":
         return {vowel_indices[-3] if len(vowel_indices) >= 3 else vowel_indices[0]}
     if stress_rule == "weight_sensitive" and len(vowel_indices) >= 3:
+        syl = syllabify_phones(phones, engine, coda_weight=coda_weight)
         penult_idx = vowel_indices[-2]
-        ult_idx = vowel_indices[-1]
-        penult_phone = phones[penult_idx]
-        is_long = engine.matches(penult_phone, {"long": True})
-        intervening_c = ult_idx - penult_idx - 1
-        if is_long or intervening_c >= 2:
+        if len(syl.syllable_weights) >= 2 and syl.syllable_weights[-2] >= 2:
             return {penult_idx}
         return {vowel_indices[-3]}
     return {vowel_indices[-2]}

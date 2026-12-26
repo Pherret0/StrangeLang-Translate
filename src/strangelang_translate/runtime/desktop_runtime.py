@@ -109,6 +109,8 @@ class DesktopSettings(BaseModel):
     check_for_updates: bool = True
     dismissed_update_version: str | None = None
     ipa_chart_layout: Literal["official", "wikipedia"] = "official"
+    ipa_ui_font: Literal["andika", "gentium", "system"] = "andika"
+    ipa_readout_font: Literal["gentium", "andika", "system"] = "gentium"
 
 
 def _settings_path(data_dir: Path | None = None, *, create: bool = False) -> Path:

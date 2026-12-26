@@ -26,6 +26,8 @@ class TranslateCapabilitiesResponse(BaseModel):
     kaikki_offline_path: str | None = None
     kaikki_entry_count: int | None = None
     check_for_updates: bool = True
+    ipa_ui_font: Literal["andika", "gentium", "system"] = "andika"
+    ipa_readout_font: Literal["gentium", "andika", "system"] = "gentium"
 
 
 class LanguageSummary(BaseModel):
@@ -73,6 +75,8 @@ class OfflineDictBuildRequest(BaseModel):
 class UpdatePreferenceRequest(BaseModel):
     check_for_updates: bool | None = None
     dismissed_update_version: str | None = None
+    ipa_ui_font: Literal["andika", "gentium", "system"] | None = None
+    ipa_readout_font: Literal["gentium", "andika", "system"] | None = None
 
 
 class PacksListResponse(BaseModel):

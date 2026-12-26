@@ -332,6 +332,8 @@ def create_app(
             kaikki_offline_path=k_info["path"],
             kaikki_entry_count=k_info["entry_count"],
             check_for_updates=cur_settings.check_for_updates if cur_settings is not None else False,
+            ipa_ui_font=cur_settings.ipa_ui_font if cur_settings is not None else "andika",
+            ipa_readout_font=cur_settings.ipa_readout_font if cur_settings is not None else "gentium",
         )
 
     @app.get("/api/metrics")
@@ -664,11 +666,17 @@ def create_app(
             settings.check_for_updates = req.check_for_updates
         if req.dismissed_update_version is not None:
             settings.dismissed_update_version = req.dismissed_update_version or None
+        if req.ipa_ui_font is not None:
+            settings.ipa_ui_font = req.ipa_ui_font
+        if req.ipa_readout_font is not None:
+            settings.ipa_readout_font = req.ipa_readout_font
         save_desktop_settings(settings)
         return JSONResponse(
             {
                 "check_for_updates": settings.check_for_updates,
                 "dismissed_update_version": settings.dismissed_update_version,
+                "ipa_ui_font": settings.ipa_ui_font,
+                "ipa_readout_font": settings.ipa_readout_font,
             }
         )
 

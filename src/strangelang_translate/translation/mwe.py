@@ -28,14 +28,34 @@ PHRASAL_VERBS: dict[tuple[str, str], str] = {
 
 _PREP_ROLE_MAP: dict[str, str] = {
     "to": "Recipient",
-    "for": "Recipient",
+    "for": "Beneficiary",
     "in": "Location",
     "at": "Location",
     "on": "Location",
+    "into": "Goal",
+    "toward": "Goal",
+    "towards": "Goal",
+    "onto": "Goal",
     "from": "Source",
+    "through": "Path",
+    "along": "Path",
+    "across": "Path",
     "with": "Instrument",
+    "as": "Essive",
     "of": "Possessor",
 }
+
+_ANIMATE_COMITATIVE_LEMMAS: frozenset[str] = frozenset({
+    "person", "people", "man", "woman", "child", "boy", "girl", "friend", "enemy",
+    "brother", "sister", "mother", "father", "son", "daughter", "husband", "wife",
+    "king", "queen", "prince", "princess", "lord", "lady", "captain", "doctor",
+    "teacher", "warrior", "knight", "hunter", "stranger", "neighbour", "neighbor",
+    "dog", "cat", "horse", "wolf", "bird", "companion", "partner", "family",
+})
+
+_REFLEXIVE_PRONS: frozenset[str] = frozenset({
+    "myself", "yourself", "himself", "herself", "itself", "ourselves", "yourselves", "themselves",
+})
 
 PERSON_TITLES: set[str] = {
     "captain",
@@ -700,7 +720,15 @@ class MWENormaliser:
                         head_tok = tokens[tok.head_id]
                         for child in pobjs:
                             low_child = child.text.lower()
-                            if role == "Possessor" and low_child in _POSS_PRON_MAP:
+                            eff_role = role
+                            if tok.lemma == "with" and (
+                                child.upos in {"PRON", "PROPN"}
+                                or child.lemma.lower() in _ANIMATE_COMITATIVE_LEMMAS
+                            ):
+                                eff_role = "Comitative"
+                            elif tok.lemma == "of" and head_tok.text.lower() in {"some", "part", "piece", "bit", "many", "few", "none"}:
+                                eff_role = "Partitive"
+                            if eff_role == "Possessor" and low_child in _POSS_PRON_MAP:
                                 p_cid, p_feats, p_under = _POSS_PRON_MAP[low_child]
                                 merged_concepts[child.token_id] = (p_cid, child.text)
                                 pos_overrides[child.token_id] = "PRON"
@@ -710,15 +738,15 @@ class MWENormaliser:
                                 if p_under:
                                     extra_underspecified[child.token_id] = p_under
                                 reparent[child.token_id] = (tok.head_id, "nmod:poss")
-                            elif role == "Possessor" and head_tok.upos in {"NOUN", "PROPN"}:
+                            elif eff_role == "Possessor" and head_tok.upos in {"NOUN", "PROPN"}:
                                 extra_features.setdefault(child.token_id, {})["PossForm"] = "Analytic"
                                 reparent[child.token_id] = (tok.head_id, "nmod:poss")
                             else:
                                 reparent[child.token_id] = (
                                     tok.head_id,
-                                    "iobj" if role == "Recipient" else "obl",
+                                    "iobj" if eff_role in {"Recipient", "Beneficiary"} else "obl",
                                 )
-                            semantic_roles[child.token_id] = role
+                            semantic_roles[child.token_id] = eff_role
                             extra_features.setdefault(child.token_id, {})["Prep"] = tok.lemma
                         absorbed_ids.add(tok.token_id)
                     else:
@@ -753,6 +781,10 @@ class MWENormaliser:
             # Clean auxiliary-modified main verbs from VBP/VB default to finite Tense
             if t.upos == "VERB" and "Tense" not in feats:
                 feats["Tense"] = "Pres"
+
+            # Mark reflexive object pronouns explicitly (C1-5)
+            if t.text.lower() in _REFLEXIVE_PRONS:
+                feats["Reflex"] = "Yes"
 
             # Canonicalise concept ID (mapping US spellings onto British canonical concepts)
             norm_lemma = _normalise_to_uk_lemma(t.lemma)
@@ -796,6 +828,34 @@ class MWENormaliser:
                     proper_noun_literal=propn_lit,
                 )
             )
+
+        # Clause-level mood detection (C1-5): Interrogative, Imperative, Conditional
+        root_ir = next((tk for tk in ir_tokens if tk.token_id == root_id), None)
+        if root_ir is not None and root_ir.pos == "VERB":
+            if parse.punctuation == "?" or parse.sentence_type == "interrogative":
+                root_ir.features.setdefault("Mood", "Int")
+            elif (
+                any(
+                    tk.head_id == root_id and tk.dep_rel == "aux" and tk.concept_id == "would|AUX"
+                    for tk in ir_tokens
+                )
+                and "Mood" not in root_ir.features
+            ):
+                root_ir.features["Mood"] = "Cond"
+            elif (
+                not any(tk.head_id == root_id and tk.dep_rel in {"nsubj", "nsubj:pass"} for tk in ir_tokens)
+                and root_ir.features.get("VerbForm") == "Inf"
+                and (
+                    parse.punctuation == "!"
+                    or any(
+                        tk.head_id == root_id and tk.dep_rel in {"obj", "iobj", "obl", "advmod", "acomp"}
+                        for tk in ir_tokens
+                    )
+                )
+            ):
+                root_ir.features["Mood"] = "Imp"
+                root_ir.features.setdefault("Person", "2")
+                root_ir.features.setdefault("Number", "Sing")
 
         return SentenceIR(
             tokens=ir_tokens,

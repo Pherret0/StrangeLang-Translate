@@ -116,6 +116,8 @@ class AmbiguityPrompt(BaseModel):
     question: str
     options: list[AmbiguityOption]
     recommended_option_id: str
+    severity: Literal["blocking", "silent_default"] = "blocking"
+    category: str = ""
 
 
 def _possessor_is_analytic_preposition(poss_tok: TokenIR, target: LanguageState) -> bool:
@@ -223,6 +225,8 @@ class AsymmetryDetector:
                                 question=f"'{target.metadata.name}' distinguishes 2nd-person number for '{tok.source_span or 'you'}'. Which number is intended?",
                                 options=opts,
                                 recommended_option_id=opts[0].option_id,
+                                severity="blocking",
+                                category="second_person_number",
                             )
                         )
 
@@ -256,6 +260,8 @@ class AsymmetryDetector:
                             question=f"'{target.metadata.name}' distinguishes clusivity for '{tok.source_span or 'we'}'. Does 'we' include the listener?",
                             options=opts,
                             recommended_option_id="Clusivity=Incl",
+                            severity="blocking",
+                            category="clusivity",
                         )
                     )
 
@@ -345,8 +351,135 @@ class AsymmetryDetector:
                                 question=f"Select definiteness for '{tok.source_span or tok.concept_id}':",
                                 options=opts,
                                 recommended_option_id="Definiteness=Def",
+                                severity="blocking",
+                                category="definiteness",
                             )
                         )
+
+            # 4. Silent-default smart prompts for unmarked English remoteness / number precision (C2-2, C2-5)
+            if tok.pos == "VERB" and not verb_dims.get("_checked_rem"):
+                t_val = tok.features.get("Tense", "Pres")
+                if t_val == "Past" and any(
+                    a.features.get("Tense") == "RemPast"
+                    for p in target.paradigms.values()
+                    if p.pos == "VERB"
+                    for a in p.affixes
+                ):
+                    pid = f"tok_{tok.token_id}:silent:RemPast"
+                    if pid not in tags:
+                        prompts.append(
+                            AmbiguityPrompt(
+                                prompt_id=pid,
+                                kind="information_asymmetry",
+                                token_index=tok.token_id,
+                                source_span=tok.source_span or tok.concept_id,
+                                context_sentence=ir.raw_text,
+                                question=f"'{target.metadata.name}' distinguishes Recent vs Remote Past for '{tok.source_span or tok.concept_id}'.",
+                                options=[
+                                    AmbiguityOption(
+                                        option_id="Tense=Past",
+                                        label="Standard / Recent Past",
+                                        detail="Default unmarked past tense.",
+                                        confidence=0.85,
+                                        feature_patch={"Tense": "Past"},
+                                    ),
+                                    AmbiguityOption(
+                                        option_id="Tense=RemPast",
+                                        label="Remote Past",
+                                        detail="Distant past / historical event.",
+                                        confidence=0.15,
+                                        feature_patch={"Tense": "RemPast"},
+                                    ),
+                                ],
+                                recommended_option_id="Tense=Past",
+                                severity="silent_default",
+                                category="tense_remoteness",
+                            )
+                        )
+                elif t_val == "Fut" and any(
+                    a.features.get("Tense") == "RemFut"
+                    for p in target.paradigms.values()
+                    if p.pos == "VERB"
+                    for a in p.affixes
+                ):
+                    pid = f"tok_{tok.token_id}:silent:RemFut"
+                    if pid not in tags:
+                        prompts.append(
+                            AmbiguityPrompt(
+                                prompt_id=pid,
+                                kind="information_asymmetry",
+                                token_index=tok.token_id,
+                                source_span=tok.source_span or tok.concept_id,
+                                context_sentence=ir.raw_text,
+                                question=f"'{target.metadata.name}' distinguishes Near vs Remote Future for '{tok.source_span or tok.concept_id}'.",
+                                options=[
+                                    AmbiguityOption(
+                                        option_id="Tense=Fut",
+                                        label="Standard / Near Future",
+                                        detail="Default unmarked future tense.",
+                                        confidence=0.85,
+                                        feature_patch={"Tense": "Fut"},
+                                    ),
+                                    AmbiguityOption(
+                                        option_id="Tense=RemFut",
+                                        label="Remote Future",
+                                        detail="Distant future event.",
+                                        confidence=0.15,
+                                        feature_patch={"Tense": "RemFut"},
+                                    ),
+                                ],
+                                recommended_option_id="Tense=Fut",
+                                severity="silent_default",
+                                category="tense_remoteness",
+                            )
+                        )
+            if tok.pos == "NOUN" and tok.features.get("Number") == "Plur":
+                noun_nums = {
+                    a.features.get("Number")
+                    for p in target.paradigms.values()
+                    if p.pos == "NOUN"
+                    for a in p.affixes
+                    if a.features.get("Number") in {"Dual", "Trial", "Paucal"}
+                }
+                if noun_nums:
+                    has_num_child = any(c.dep_rel == "nummod" for c in ir.children_of(tok.token_id))
+                    if not has_num_child:
+                        pid = f"tok_{tok.token_id}:silent:NumberPrecision"
+                        if pid not in tags:
+                            n_opts = [
+                                AmbiguityOption(
+                                    option_id="Number=Plur",
+                                    label="Plural (general)",
+                                    detail="Default unmarked plural.",
+                                    confidence=0.8,
+                                    feature_patch={"Number": "Plur"},
+                                )
+                            ]
+                            for nv, lbl in (("Dual", "Dual (2)"), ("Trial", "Trial (3)"), ("Paucal", "Paucal (a few)")):
+                                if nv in noun_nums:
+                                    n_opts.append(
+                                        AmbiguityOption(
+                                            option_id=f"Number={nv}",
+                                            label=lbl,
+                                            detail=f"Target '{target.metadata.name}' marks {nv} number.",
+                                            confidence=0.2 / max(1, len(noun_nums)),
+                                            feature_patch={"Number": nv},
+                                        )
+                                    )
+                            prompts.append(
+                                AmbiguityPrompt(
+                                    prompt_id=pid,
+                                    kind="information_asymmetry",
+                                    token_index=tok.token_id,
+                                    source_span=tok.source_span or tok.concept_id,
+                                    context_sentence=ir.raw_text,
+                                    question=f"'{target.metadata.name}' has finer number distinctions for '{tok.source_span or tok.concept_id}'.",
+                                    options=n_opts,
+                                    recommended_option_id="Number=Plur",
+                                    severity="silent_default",
+                                    category="number_precision",
+                                )
+                            )
         return prompts
 
     @staticmethod
@@ -408,6 +541,8 @@ class AsymmetryDetector:
                             question=f"'{source.metadata.name}' dropped the 3SG subject on '{root.source_span or root.concept_id}'. Which English subject pronoun should be used?",
                             options=opts,
                             recommended_option_id="concept=he|PRON",
+                            severity="blocking",
+                            category="subject_pronoun",
                         )
                     )
 
@@ -467,6 +602,8 @@ class AsymmetryDetector:
                                     question=f"'{source.metadata.name}' has no articles. How should '{tok.source_span or tok.concept_id}' be determined in English?",
                                     options=opts,
                                     recommended_option_id="Definiteness=Def",
+                                    severity="blocking",
+                                    category="definiteness",
                                 )
                             )
         return prompts

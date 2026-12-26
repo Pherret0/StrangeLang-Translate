@@ -28,10 +28,26 @@ class CandidateReading(BaseModel):
     is_analytic_marker: str | None = None
 
 
+class StemReading(BaseModel):
+    """Compact extracted-stem index entry supporting lazy multi-slot reverse analysis (C1-6)."""
+
+    lexeme_id: str
+    concept_id: str
+    pos: UniversalPOS
+    inflection_class: str = "default"
+    inherent_features: dict[str, str] = Field(default_factory=dict)
+    frequency: float = 4.0
+
+
+_EAGER_INDEX_CELL_LIMIT = 48
+_EAGER_INDEX_TOTAL_CELL_BUDGET = 20_000
+
+
 class ReverseIndex(BaseModel):
-    """Serialisable surface-form -> CandidateReading index compiled into .slang bundles."""
+    """Hybrid surface + stem ReverseIndex compiled into .slang bundles (scalable past 10k x 100+ cells)."""
 
     surface_map: dict[str, list[CandidateReading]] = Field(default_factory=dict)
+    stem_map: dict[str, list[StemReading]] = Field(default_factory=dict)
     suffix_table: list[tuple[str, UniversalPOS, dict[str, str]]] = Field(default_factory=list)
     prefix_table: list[tuple[str, UniversalPOS, dict[str, str]]] = Field(default_factory=list)
     infix_table: list[tuple[str, UniversalPOS, dict[str, str]]] = Field(default_factory=list)
@@ -39,12 +55,35 @@ class ReverseIndex(BaseModel):
     @classmethod
     def build(cls, state: LanguageState) -> ReverseIndex:
         surface_map: dict[str, list[CandidateReading]] = {}
+        seen_surface_keys: dict[str, set[tuple[str, str, tuple[tuple[str, str], ...]]]] = {}
+        stem_map: dict[str, list[StemReading]] = {}
         marker_by_lex_id = {v: k for k, v in state.syntax.analytic_markers.items()}
         unicase = state.phonology.capitalisation == "none"
+        n_lex = max(1, len(state.lexicon))
 
         def _norm_key(text: str) -> str:
             norm = unicodedata.normalize("NFC", text)
             return norm if unicase else norm.lower()
+
+        def _add_surface(surf_key: str, reading: CandidateReading) -> None:
+            if not surf_key:
+                return
+            dedup_sig = (
+                reading.lexeme_id,
+                reading.concept_id,
+                tuple(sorted(reading.features.items())),
+            )
+            seen = seen_surface_keys.setdefault(surf_key, set())
+            if dedup_sig in seen:
+                return
+            seen.add(dedup_sig)
+            surface_map.setdefault(surf_key, []).append(reading)
+
+        # Cache per-paradigm eagerness decision so large paradigms stay lazy & compact
+        par_eager: dict[str, bool] = {}
+        for pid, par in state.paradigms.items():
+            est = par.estimated_cell_count()
+            par_eager[pid] = est <= _EAGER_INDEX_CELL_LIMIT and (est * n_lex) <= _EAGER_INDEX_TOTAL_CELL_BUDGET
 
         # Respect explicit semantic overrides & coinages: if concept X maps to lexeme Y,
         # prioritise X on Y (and filter narrowed previous senses if desired)
@@ -63,57 +102,80 @@ class ReverseIndex(BaseModel):
                 if extra_c not in concepts_for_lex:
                     concepts_for_lex.insert(0, extra_c)
 
-            paradigm = state.get_paradigm(lex.pos, lex.inflection_class)
-            forms: list[tuple[dict[str, str], list[str]]]
-            if paradigm is not None:
-                forms = paradigm.enumerate_forms(lex)
-            elif lex.irregular_forms:
-                forms = [(parse_feature_key(k), v) for k, v in lex.irregular_forms.items()]
-            else:
-                forms = [(dict(lex.inherent_features), list(lex.ipa))]
+            valid_concepts = [
+                cid
+                for cid in concepts_for_lex
+                if not (
+                    cid in remapped_concepts
+                    and cid not in override_concepts_by_lex.get(lex.lexeme_id, [])
+                )
+            ]
 
-            # Also ensure bare citation form is indexed
+            paradigm = state.get_paradigm(lex.pos, lex.inflection_class)
+            # Always index extracted stem for lazy multi-slot reverse analysis
+            if paradigm is not None and paradigm.affixes:
+                stem_ipa = paradigm.extract_stem(lex)
+                stem_key = _norm_key(state.phonology.ipa_to_orthography(stem_ipa))
+                if stem_key:
+                    stem_bucket = stem_map.setdefault(stem_key, [])
+                    for cid in valid_concepts:
+                        stem_bucket.append(
+                            StemReading(
+                                lexeme_id=lex.lexeme_id,
+                                concept_id=cid,
+                                pos=lex.pos,
+                                inflection_class=lex.inflection_class,
+                                inherent_features=dict(lex.inherent_features),
+                                frequency=lex.frequency,
+                            )
+                        )
+
+            # Always index bare citation form + irregulars + sparse materialised overrides
             base_surf = _norm_key(
                 render_lexeme_surface(state, lex, dict(lex.inherent_features), lex.ipa)
             )
+            marker_val = marker_by_lex_id.get(lex.lexeme_id)
             if base_surf:
-                for cid in concepts_for_lex:
-                    if cid in remapped_concepts and cid not in override_concepts_by_lex.get(lex.lexeme_id, []):
-                        continue
-                    reading = CandidateReading(
-                        lexeme_id=lex.lexeme_id,
-                        concept_id=cid,
-                        pos=lex.pos,
-                        features=dict(lex.inherent_features),
-                        frequency=lex.frequency,
-                        is_analytic_marker=marker_by_lex_id.get(lex.lexeme_id),
+                for cid in valid_concepts:
+                    _add_surface(
+                        base_surf,
+                        CandidateReading(
+                            lexeme_id=lex.lexeme_id,
+                            concept_id=cid,
+                            pos=lex.pos,
+                            features=dict(lex.inherent_features),
+                            frequency=lex.frequency,
+                            is_analytic_marker=marker_val,
+                        ),
                     )
-                    surface_map.setdefault(base_surf, []).append(reading)
+
+            forms: list[tuple[dict[str, str], list[str]]]
+            if paradigm is not None and par_eager.get(paradigm.paradigm_id, False):
+                forms = paradigm.enumerate_forms(lex)
+            else:
+                forms = []
+                for k_str, form_ipa in lex.irregular_forms.items():
+                    forms.append((parse_feature_key(k_str), list(form_ipa)))
+                for k_str, form_ipa in lex.forms.items():
+                    forms.append((parse_feature_key(k_str), list(form_ipa)))
 
             for feats, form_ipa in forms:
                 f_accent = resolve_cell_accent(lex, feats, paradigm, state.phonology.prosody)
                 surf = _norm_key(render_lexeme_surface(state, lex, feats, form_ipa, accent=f_accent))
                 if not surf:
                     continue
-                for cid in concepts_for_lex:
-                    if cid in remapped_concepts and cid not in override_concepts_by_lex.get(lex.lexeme_id, []):
-                        continue
-                    reading = CandidateReading(
-                        lexeme_id=lex.lexeme_id,
-                        concept_id=cid,
-                        pos=lex.pos,
-                        features=feats,
-                        frequency=lex.frequency,
-                        is_analytic_marker=marker_by_lex_id.get(lex.lexeme_id),
+                for cid in valid_concepts:
+                    _add_surface(
+                        surf,
+                        CandidateReading(
+                            lexeme_id=lex.lexeme_id,
+                            concept_id=cid,
+                            pos=lex.pos,
+                            features=feats,
+                            frequency=lex.frequency,
+                            is_analytic_marker=marker_val,
+                        ),
                     )
-                    existing = surface_map.setdefault(surf, [])
-                    if not any(
-                        e.lexeme_id == reading.lexeme_id
-                        and e.concept_id == reading.concept_id
-                        and e.features == reading.features
-                        for e in existing
-                    ):
-                        existing.append(reading)
 
         suffix_table: list[tuple[str, UniversalPOS, dict[str, str]]] = []
         prefix_table: list[tuple[str, UniversalPOS, dict[str, str]]] = []
@@ -136,10 +198,132 @@ class ReverseIndex(BaseModel):
         infix_table.sort(key=lambda item: len(item[0]), reverse=True)
         return cls(
             surface_map=surface_map,
+            stem_map=stem_map,
             suffix_table=suffix_table,
             prefix_table=prefix_table,
             infix_table=infix_table,
         )
+
+    def lookup_candidates(
+        self,
+        surface_norm: str,
+        source: LanguageState,
+    ) -> list[CandidateReading]:
+        """Return exact surface_map hits plus verified lazy multi-slot stem decompositions (C1-6)."""
+        hits = list(self.surface_map.get(surface_norm, []))
+        if hits or not self.stem_map or not surface_norm:
+            return hits
+
+        unicase = source.phonology.capitalisation == "none"
+
+        def _norm(s: str) -> str:
+            n = unicodedata.normalize("NFC", s)
+            return n if unicase else n.lower()
+
+        seen: set[tuple[str, str, tuple[tuple[str, str], ...]]] = set()
+        results: list[CandidateReading] = []
+
+        for par in source.paradigms.values():
+            if not par.affixes:
+                continue
+            pref_slots: dict[int, list[tuple[str, dict[str, str]]]] = {}
+            suf_slots: dict[int, list[tuple[str, dict[str, str]]]] = {}
+            inf_rules: list[tuple[str, dict[str, str]]] = []
+            for aff in par.affixes:
+                aff_o = _norm(source.phonology.ipa_to_orthography(aff.ipa)) if aff.ipa else ""
+                if aff.position == "prefix":
+                    pref_slots.setdefault(aff.slot, []).append((aff_o, dict(aff.features)))
+                elif aff.position == "suffix":
+                    suf_slots.setdefault(aff.slot, []).append((aff_o, dict(aff.features)))
+                elif aff.position == "infix" and aff_o:
+                    inf_rules.append((aff_o, dict(aff.features)))
+
+            # Order outer -> inner for peeling
+            pref_order = [pref_slots[k] for k in sorted(pref_slots.keys(), reverse=True)]
+            suf_order = [suf_slots[k] for k in sorted(suf_slots.keys(), reverse=True)]
+
+            def _verify_stem(stem_str: str, feats: dict[str, str]) -> None:
+                cands = self.stem_map.get(stem_str)
+                if not cands:
+                    return
+                for sr in cands:
+                    if sr.pos != par.pos or sr.inflection_class != par.inflection_class:
+                        continue
+                    lx = source.lexicon.get(sr.lexeme_id)
+                    if lx is None:
+                        continue
+                    merged_f = {**sr.inherent_features, **feats}
+                    inf_ipa, _ = par.inflect(lx, merged_f)
+                    acc = resolve_cell_accent(lx, merged_f, par, source.phonology.prosody)
+                    if _norm(render_lexeme_surface(source, lx, merged_f, inf_ipa, accent=acc)) != surface_norm:
+                        continue
+                    sig = (sr.lexeme_id, sr.concept_id, tuple(sorted(merged_f.items())))
+                    if sig in seen:
+                        continue
+                    seen.add(sig)
+                    results.append(
+                        CandidateReading(
+                            lexeme_id=sr.lexeme_id,
+                            concept_id=sr.concept_id,
+                            pos=sr.pos,
+                            features=merged_f,
+                            frequency=sr.frequency,
+                        )
+                    )
+
+            def _peel_infixes(cur: str, feats: dict[str, str]) -> None:
+                _verify_stem(cur, feats)
+                for inf_o, inf_f in inf_rules:
+                    if any(k in feats and feats[k] != v for k, v in inf_f.items()):
+                        continue
+                    idx_i = cur.find(inf_o, 1)
+                    while idx_i != -1 and idx_i + len(inf_o) < len(cur):
+                        _verify_stem(cur[:idx_i] + cur[idx_i + len(inf_o) :], {**feats, **inf_f})
+                        idx_i = cur.find(inf_o, idx_i + 1)
+
+            budget = [0]
+
+            def _peel_suf(slot_idx: int, cur: str, feats: dict[str, str]) -> None:
+                budget[0] += 1
+                if budget[0] > 400:
+                    return
+                if slot_idx >= len(suf_order):
+                    _peel_infixes(cur, feats)
+                    return
+                seen_empty = False
+                for aff_o, aff_f in suf_order[slot_idx]:
+                    if any(k in feats and feats[k] != v for k, v in aff_f.items()):
+                        continue
+                    if not aff_o:
+                        _peel_suf(slot_idx + 1, cur, {**feats, **aff_f})
+                        seen_empty = True
+                    elif cur.endswith(aff_o) and len(cur) > len(aff_o):
+                        _peel_suf(slot_idx + 1, cur[: -len(aff_o)], {**feats, **aff_f})
+                if not seen_empty:
+                    _peel_suf(slot_idx + 1, cur, feats)
+
+            def _peel_pref(slot_idx: int, cur: str, feats: dict[str, str]) -> None:
+                budget[0] += 1
+                if budget[0] > 400:
+                    return
+                if slot_idx >= len(pref_order):
+                    _peel_suf(0, cur, feats)
+                    return
+                seen_empty = False
+                for aff_o, aff_f in pref_order[slot_idx]:
+                    if any(k in feats and feats[k] != v for k, v in aff_f.items()):
+                        continue
+                    if not aff_o:
+                        _peel_pref(slot_idx + 1, cur, {**feats, **aff_f})
+                        seen_empty = True
+                    elif cur.startswith(aff_o) and len(cur) > len(aff_o):
+                        _peel_pref(slot_idx + 1, cur[len(aff_o) :], {**feats, **aff_f})
+                if not seen_empty:
+                    _peel_pref(slot_idx + 1, cur, feats)
+
+            _peel_pref(0, surface_norm, {})
+
+        return results
 
 
 class AnalysisResult(BaseModel):
@@ -209,17 +393,17 @@ class ConlangAnalyser:
             if not unicase:
                 raw_nfc = raw_nfc.lower()
             w_punct = re.sub(r'^[,;()]+|[,;()]+$', "", raw_nfc)
-            cands = list(idx.surface_map.get(w_punct, []))
+            cands = idx.lookup_candidates(w_punct, source)
             if not cands:
                 w_punct2 = re.sub(r'^[,;:"()]+|[,;:"()]+$', "", raw_nfc)
                 if w_punct2 != w_punct:
                     w_punct = w_punct2
-                    cands = list(idx.surface_map.get(w_punct, []))
+                    cands = idx.lookup_candidates(w_punct, source)
             w_clean = w_punct
             if not cands:
                 w_no_apos = w_punct.strip("'")
                 if w_no_apos != w_punct:
-                    cands = list(idx.surface_map.get(w_no_apos, []))
+                    cands = idx.lookup_candidates(w_no_apos, source)
                 w_clean = w_no_apos
             if not cands:
                 # Productive affix-stripping fallback for unknown/OOV loanwords (suffix, prefix & infix — B1-26)
@@ -290,6 +474,15 @@ class ConlangAnalyser:
                 absorbed.add(i)
             elif mk.startswith("Tense="):
                 verb_extra_feats["Tense"] = mk.split("=", 1)[1]
+                absorbed.add(i)
+            elif mk.startswith("Aspect="):
+                verb_extra_feats["Aspect"] = mk.split("=", 1)[1]
+                absorbed.add(i)
+            elif mk.startswith("Mood="):
+                verb_extra_feats["Mood"] = mk.split("=", 1)[1]
+                absorbed.add(i)
+            elif mk.startswith("Voice="):
+                verb_extra_feats["Voice"] = mk.split("=", 1)[1]
                 absorbed.add(i)
             elif mk.startswith("Definiteness="):
                 step = 1 if source.syntax.det_noun_order == "det_noun" else -1
@@ -520,9 +713,16 @@ class ConlangAnalyser:
                 host_orig = _find_host_noun(orig, prefer_before=prefer_before)
                 head_id = orig_to_new.get(host_orig, new_root)
                 dep_rel = "nmod:poss" if host_orig != verb_idx else "obl"
-            elif orig in obl_args:
+            elif orig in obl_args or feats.get("Case") in {
+                "Dat", "Loc", "Abl", "Ins", "Voc", "All", "Ben", "Com", "Part", "Ess", "Perl"
+            }:
                 head_id = new_root
-                dep_rel = "iobj" if feats.get("Case") == "Dat" or np_roles.get(orig) == "Recipient" else "obl"
+                if feats.get("Case") == "Voc":
+                    dep_rel = "vocative"
+                elif feats.get("Case") in {"Dat", "Ben"} or np_roles.get(orig) in {"Recipient", "Beneficiary"}:
+                    dep_rel = "iobj"
+                else:
+                    dep_rel = "obl"
             elif orig in adj_indices:
                 target_noun = orig + 1 if source.syntax.adj_noun_order == "adj_noun" else orig - 1
                 head_id = orig_to_new.get(target_noun, new_root)
@@ -542,7 +742,20 @@ class ConlangAnalyser:
                 else:
                     dep_rel = "obl"
 
-            case_to_role = {"Dat": "Recipient", "Loc": "Location", "Abl": "Source", "Ins": "Instrument", "Gen": "Possessor"}
+            case_to_role = {
+                "Dat": "Recipient",
+                "Ben": "Beneficiary",
+                "Loc": "Location",
+                "All": "Goal",
+                "Abl": "Source",
+                "Perl": "Path",
+                "Ins": "Instrument",
+                "Com": "Comitative",
+                "Gen": "Possessor",
+                "Part": "Partitive",
+                "Ess": "Essive",
+                "Voc": "Vocative",
+            }
             sem_role = np_roles.get(orig) or case_to_role.get(feats.get("Case", ""))
             ir_tokens.append(
                 TokenIR(

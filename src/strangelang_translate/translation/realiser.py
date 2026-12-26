@@ -89,10 +89,28 @@ _PRONOUN_SURFACES: dict[tuple[str, str], str] = {
 
 _ROLE_PREP: dict[str, str] = {
     "Recipient": "to",
+    "Beneficiary": "for",
     "Location": "in",
+    "Goal": "to",
     "Source": "from",
+    "Path": "through",
     "Instrument": "with",
+    "Comitative": "with",
     "Possessor": "of",
+    "Partitive": "of",
+    "Essive": "as",
+}
+
+_REFLEXIVE_BY_PERS_NUM: dict[tuple[str, str], str] = {
+    ("1", "Sing"): "myself",
+    ("2", "Sing"): "yourself",
+    ("3", "Sing"): "himself",
+    ("1", "Plur"): "ourselves",
+    ("1", "Dual"): "ourselves",
+    ("2", "Plur"): "yourselves",
+    ("2", "Dual"): "yourselves",
+    ("3", "Plur"): "themselves",
+    ("3", "Dual"): "themselves",
 }
 
 
@@ -241,9 +259,18 @@ class EnglishRealiser:
                 )
 
         for obl in obls:
-            prep = obl.features.get("Prep") or _ROLE_PREP.get(obl.semantic_role or "", "in")
-            words.append(prep)
-            words.extend(self._realise_np(ir, obl, is_subject=False, source_state=source_state))
+            if obl.dep_rel == "vocative" or obl.semantic_role == "Vocative" or obl.features.get("Case") == "Voc":
+                words.extend(self._realise_np(ir, obl, is_subject=False, source_state=source_state))
+            else:
+                prep = obl.features.get("Prep") or _ROLE_PREP.get(obl.semantic_role or "", "in")
+                words.append(prep)
+                words.extend(self._realise_np(ir, obl, is_subject=False, source_state=source_state))
+        if obj is None and root.features.get("Voice") == "Refl":
+            p_key = (
+                root.features.get("Person") or (subj.features.get("Person") if subj else "3"),
+                root.features.get("Number") or (subj.features.get("Number") if subj else "Sing"),
+            )
+            words.append(_REFLEXIVE_BY_PERS_NUM.get(p_key, "themselves"))
 
         for adv in advs:
             adv_lex = _lookup_hint_lexeme(adv, source_state)
@@ -252,6 +279,14 @@ class EnglishRealiser:
                 if (adv_lex and adv_lex.en_surface)
                 else adv.concept_id.split("|")[0].replace("_", " ")
             )
+
+        # Remoteness tense English realisation when no temporal adverb is present (C2-2)
+        if not advs:
+            r_tense = root.features.get("Tense")
+            if r_tense == "RemPast":
+                words.extend(["long", "ago"])
+            elif r_tense == "RemFut":
+                words.append("someday")
 
         if not words:
             return ""
@@ -315,7 +350,16 @@ class EnglishRealiser:
         poss = [c for c in children if c.dep_rel == "nmod:poss"]
         dets = [c for c in children if c.dep_rel == "det"]
 
-        np_core = num_words + adj_words + comp_words + [noun_word]
+        if num_words:
+            np_core = num_words + adj_words + comp_words + [noun_word]
+        elif tok.pos == "NOUN" and num == "Dual":
+            np_core = ["two"] + adj_words + comp_words + [noun_word]
+        elif tok.pos == "NOUN" and num == "Trial":
+            np_core = ["three"] + adj_words + comp_words + [noun_word]
+        elif tok.pos == "NOUN" and num == "Paucal":
+            np_core = ["few"] + adj_words + comp_words + [noun_word]
+        else:
+            np_core = adj_words + comp_words + [noun_word]
         pron_poss_words: list[str] = []
         nom_poss_words: list[str] = []
         for p in poss:
@@ -365,6 +409,7 @@ class EnglishRealiser:
 
         tense = verb.features.get("Tense", "Pres")
         aspect = verb.features.get("Aspect", "")
+        mood = verb.features.get("Mood", "")
         voice = verb.features.get("Voice", "")
         neg = verb.features.get("Polarity") == "Neg"
 
@@ -373,10 +418,38 @@ class EnglishRealiser:
         is_3sg = person == "3" and number == "Sing"
         is_1sg = person == "1" and number == "Sing"
         is_perf = aspect == "Prf"
-        is_prog = aspect == "Prog"
+        is_prog = aspect in {"Prog", "Ipfv"}
+        is_hab = aspect == "Hab"
 
         out: list[str] = []
-        if modal_aux is not None:
+        if mood == "Imp" and modal_aux is None:
+            if neg:
+                out.extend(["do", "not", head_lemma])
+            else:
+                out.append(head_lemma)
+        elif mood == "Cond" and modal_aux is None:
+            out.append("would")
+            if neg:
+                out.append("not")
+            out.append(head_lemma)
+        elif mood == "Opt" and modal_aux is None:
+            out.append("may")
+            if neg:
+                out.append("not")
+            out.append(head_lemma)
+        elif voice == "Caus" and modal_aux is None:
+            if tense in {"Past", "RemPast"}:
+                out.append("made")
+            elif tense in {"Fut", "RemFut"}:
+                out.extend(["will", "make"])
+            elif is_3sg:
+                out.append("makes")
+            else:
+                out.append("make")
+            if neg:
+                out.insert(0, "not")
+            out.append(head_lemma)
+        elif modal_aux is not None:
             modal_word = modal_aux.concept_id.split("|")[0].replace("_", " ")
             out.append(modal_word)
             if neg:
@@ -407,6 +480,11 @@ class EnglishRealiser:
             if is_prog and not is_perf:
                 out.append("being")
             out.append(self._participle(head_lemma, lex=src_lex))
+        elif tense == "RemFut":
+            out.append("will")
+            if neg:
+                out.append("not")
+            out.append(head_lemma)
         elif tense == "Fut":
             out.append("will")
             if neg:
@@ -450,7 +528,7 @@ class EnglishRealiser:
                     out.append("not")
                 out.append(head_lemma)
         else:
-            if tense == "Past":
+            if tense in {"Past", "RemPast"}:
                 out.append(self._past_form(head_lemma, is_3sg or is_1sg, lex=src_lex))
             elif head_lemma == "be":
                 if is_1sg:
@@ -464,6 +542,8 @@ class EnglishRealiser:
             else:
                 out.append(head_lemma)
 
+        if is_hab and "usually" not in out:
+            out.insert(0, "usually")
         if particle:
             out.append(particle)
         return out

@@ -415,6 +415,28 @@ def _filter_phones_by_features(
     return [p for p in pool if any(engine.get_features(p).get(k, False) for k in pos_keys)]
 
 
+_HARMONIC_STOP_ORDER: dict[str, int] = {
+    "p": 0, "b": 0, "p͡f": 0, "b͡v": 0,
+    "t": 1, "d": 1, "t͡s": 1, "d͡z": 1, "t͡ʃ": 1, "d͡ʒ": 1,
+    "c": 2, "ɟ": 2, "t͡ɕ": 2, "d͡ʑ": 2,
+    "k": 3, "ɡ": 3, "g": 3, "q": 4, "ɢ": 4,
+}
+
+
+def _is_harmonic_stop_cluster(cluster: list[str], engine: FeatureEngine) -> bool:
+    """Georgian-style harmonic front-to-back stop/affricate cluster (e.g. p t, t k, b d, d ɡ, t͡s k)."""
+    if len(cluster) < 2:
+        return False
+    ranks: list[int] = []
+    for p in cluster:
+        base, _, _ = engine.split_phone(p)
+        r = _HARMONIC_STOP_ORDER.get(base)
+        if r is None:
+            return False
+        ranks.append(r)
+    return all(ranks[i] < ranks[i + 1] for i in range(len(ranks) - 1))
+
+
 def _is_valid_onset_cluster(
     cluster: list[str],
     phonology: PhonologyConfig,
@@ -424,7 +446,6 @@ def _is_valid_onset_cluster(
         return True
     pt = phonology.phonotactics
     max_on = 2 if pt.max_onset is None else int(pt.max_onset)
-    max_co = 2 if pt.max_coda is None else int(pt.max_coda)
     if pt.allowed_onset_clusters:
         return cluster in pt.allowed_onset_clusters
     if pt.forbidden_onset_clusters and cluster in pt.forbidden_onset_clusters:
@@ -432,13 +453,16 @@ def _is_valid_onset_cluster(
     ranks = [_sonority_rank(p, engine) for p in cluster]
     if all(ranks[i] < ranks[i + 1] for i in range(len(ranks) - 1)):
         return True
-    # Permit classic sibilant + voiceless stop onset clusters (e.g. sp, st, sk, spr)
+    # Permit SSP-violating sibilant fricative + voiceless stop (+ rising tail) onset clusters (e.g. sp, st, sk, spr, ʃpl)
     if len(cluster) >= 2 and engine.matches(cluster[0], {"strid": True, "fricative": True}):
         rest_ok = len(cluster) == 2 or all(
             ranks[i] < ranks[i + 1] for i in range(1, len(ranks) - 1)
         )
         if rest_ok and engine.matches(cluster[1], {"stop": True, "voi": False}):
             return True
+    # Permit Georgian-style harmonic stop/affricate clusters when allowed or max_onset >= 3
+    if (pt.allow_harmonic_clusters or max_on >= 3) and _is_harmonic_stop_cluster(cluster, engine):
+        return True
     return False
 
 
@@ -450,14 +474,22 @@ def _is_valid_coda_cluster(
     if len(cluster) <= 1:
         return True
     pt = phonology.phonotactics
-    max_on = 2 if pt.max_onset is None else int(pt.max_onset)
-    max_co = 2 if pt.max_coda is None else int(pt.max_coda)
     if pt.allowed_coda_clusters:
         return cluster in pt.allowed_coda_clusters
     if pt.forbidden_coda_clusters and cluster in pt.forbidden_coda_clusters:
         return False
     ranks = [_sonority_rank(p, engine) for p in cluster]
-    return all(ranks[i] > ranks[i + 1] for i in range(len(ranks) - 1))
+    if all(ranks[i] > ranks[i + 1] for i in range(len(ranks) - 1)):
+        return True
+    # Permit coronal/sibilant coda appendices (e.g. ks, nts, st)
+    if len(cluster) >= 2 and (
+        engine.matches(cluster[-1], {"strid": True, "fricative": True})
+        or engine.matches(cluster[-1], {"stop": True, "cor": True})
+    ):
+        head = ranks[:-1]
+        if len(head) == 1 or all(head[i] > head[i + 1] for i in range(len(head) - 1)):
+            return True
+    return False
 
 
 def generate_syllable(
@@ -500,7 +532,11 @@ def generate_syllable(
     if onset_pool and max_on > 0 and (need_onset or rng.random() < onset_prob):
         on_len = 1
         if max_on >= 2 and rng.random() < (0.28 if is_initial else 0.14):
-            on_len = 2 if (max_on == 2 or rng.random() < 0.82) else 3
+            # Geometric decay lifting the legacy <=3 cluster cap up to max_onset (C2-4)
+            cap_on = min(6, max_on)
+            on_len = 2
+            while on_len < cap_on and rng.random() < 0.25:
+                on_len += 1
         if on_len > 1 and pt.allowed_onset_clusters:
             valid_c = [
                 cl for cl in pt.allowed_onset_clusters
@@ -545,7 +581,11 @@ def generate_syllable(
     if coda_pool and max_co > 0 and (force_coda or rng.random() < co_prob):
         co_len = 1
         if max_co >= 2 and rng.random() < (0.20 if is_final else 0.08):
-            co_len = 2 if (max_co == 2 or rng.random() < 0.85) else 3
+            # Geometric decay lifting the legacy <=3 cluster cap up to max_coda (C2-4)
+            cap_co = min(6, max_co)
+            co_len = 2
+            while co_len < cap_co and rng.random() < 0.22:
+                co_len += 1
         if co_len > 1 and pt.allowed_coda_clusters:
             valid_c = [
                 cl for cl in pt.allowed_coda_clusters
@@ -772,6 +812,19 @@ def suggest_compound_decomposition(
         )
         if insert_linker:
             linker_phones = [s for s in syntax.compound_linker.split() if s]
+            # Harmonise compound linker vowel to adjacent stem vowel when vowel harmony is active (C1-7)
+            wg_h = phonology.word_gen.vowel_harmony if phonology.word_gen else "none"
+            if linker_phones and wg_h != "none" and p1:
+                ga, gb, _ = partition_vowel_harmony(list(phonology.vowels) or ["a", "e", "i", "o", "u"], wg_h, eng)
+                stem_vs = [ph for ph in p1 if eng.matches(ph, {"syl": True})]
+                if stem_vs:
+                    lv = stem_vs[-1]
+                    target_grp = ga if lv in ga else (gb if lv in gb else None)
+                    if target_grp:
+                        linker_phones = [
+                            eng.closest_in_inventory(lp, target_grp) if eng.matches(lp, {"syl": True}) and lp not in target_grp else lp
+                            for lp in linker_phones
+                        ]
 
     combined = p1 + linker_phones + p2
     seam_idx = len(p1) + len(linker_phones)

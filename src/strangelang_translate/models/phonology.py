@@ -391,6 +391,8 @@ class PhonotacticsProfile(BaseModel):
     forbidden_coda_clusters: list[list[str]] = Field(default_factory=list)
     forbidden_clusters: list[list[str]] = Field(default_factory=list)
     allow_vowel_hiatus: bool | None = None
+    allow_s_clusters: bool = False
+    allow_harmonic_clusters: bool = False
 
     @field_validator("allowed_onsets", "disallowed_onsets", "allowed_codas", "disallowed_codas", mode="before")
     @classmethod
@@ -496,6 +498,8 @@ class PhonotacticsProfile(BaseModel):
             tuple(tuple(x) for x in self.forbidden_coda_clusters),
             tuple(tuple(x) for x in self.forbidden_clusters),
             self.allow_vowel_hiatus,
+            self.allow_s_clusters,
+            self.allow_harmonic_clusters,
         )
 
     def has_constraints(self) -> bool:
@@ -514,6 +518,8 @@ class PhonotacticsProfile(BaseModel):
                 bool(self.forbidden_coda_clusters),
                 bool(self.forbidden_clusters),
                 self.allow_vowel_hiatus is False,
+                self.allow_s_clusters,
+                self.allow_harmonic_clusters,
             ]
         )
 
@@ -1473,6 +1479,7 @@ class PhonologyConfig(BaseModel):
     capitalisation: CapitalisationPolicy = "sentence_and_proper"
     capitalise_pronouns: PronounCapitalisation = "none"
     capitalise_after_prefix: bool = False
+    coda_weight: Literal["heavy", "light"] = "heavy"
     phonotactics: PhonotacticsProfile = Field(default_factory=PhonotacticsProfile)
     word_gen: WordGenConfig | None = None
     orthography_adopted_at: str | None = None
@@ -1536,7 +1543,8 @@ class PhonologyConfig(BaseModel):
         chars = list(nfd)
         for i, ch in enumerate(chars):
             if ch in _LATIN_VOWEL_BASES:
-                # Inspect combining marks immediately attached to this vowel base
+                # Inspect combining marks immediately attached to this vowel base.
+                # Preserve Channel C below-base marks (CCC 220) cleanly and place Channel B prosody above.
                 j = i + 1
                 has_conflict = False
                 while j < len(chars) and unicodedata.combining(chars[j]) > 0:
@@ -1546,8 +1554,14 @@ class PhonologyConfig(BaseModel):
                     j += 1
                 if has_conflict:
                     return unicodedata.normalize("NFC", chunk)
-                chars.insert(j, mark)
-                return unicodedata.normalize("NFC", "".join(chars))
+                insert_at = j
+                # Ensure below-base marks precede above-base prosody for canonical NFC composition
+                base_ch = chars[i]
+                marks = chars[i + 1 : j]
+                below = [m for m in marks if unicodedata.combining(m) in {202, 220}]
+                other = [m for m in marks if m not in below]
+                out = chars[:i] + [base_ch] + below + other + [mark] + chars[insert_at:]
+                return unicodedata.normalize("NFC", "".join(out))
         return unicodedata.normalize("NFC", chunk)
 
     def format_ipa(self, phones: list[str], accent: str | None = None) -> str:
@@ -1817,14 +1831,29 @@ class PhonologyConfig(BaseModel):
 
         return unicodedata.normalize("NFC", "".join(chunks))
 
-    def orthography_to_ipa_candidates(self, surface: str) -> list[list[str]]:
-        """Invert active adaptive mapping + explicit rules to reconstruct candidate IPA sequences."""
+    def orthography_to_ipa_candidates(self, surface: str, *, max_candidates: int = 16) -> list[list[str]]:
+        """Grapheme-cluster-aware multi-candidate reverse trie returning all valid homograph parses."""
         unicase = self.capitalisation == "none"
-        norm_fn = (lambda s: unicodedata.normalize("NFC", s)) if unicase else (lambda s: unicodedata.normalize("NFC", s).lower())
+        norm_fn = (
+            (lambda s: unicodedata.normalize("NFC", s))
+            if unicase
+            else (lambda s: unicodedata.normalize("NFC", s).lower())
+        )
+
+        def _split_clusters(text: str) -> tuple[str, ...]:
+            nfd = unicodedata.normalize("NFD", norm_fn(text))
+            raw_clusters: list[str] = []
+            for ch in nfd:
+                if unicodedata.combining(ch) > 0 and raw_clusters:
+                    raw_clusters[-1] += ch
+                else:
+                    raw_clusters.append(ch)
+            # Recompose NFC per cluster while preserving atomic precomposed 'ç'
+            return tuple(unicodedata.normalize("NFC", c).replace("c\u0327", "\u00e7") for c in raw_clusters if c)
+
         word = norm_fn(surface).strip()
         if not word:
             return []
-        resolved = self.resolve_orthography()
         eff_prosody = self.prosody.effective_orthography_marking()
         strip_prosody_diac = eff_prosody == "diacritics" and self.prosody.system != "stress"
 
@@ -1837,173 +1866,251 @@ class PhonologyConfig(BaseModel):
                     word = word[: -len(mk)]
                     break
 
-        # Lowest priority: static generic fallback for unseen letters
-        g_map: dict[str, list[str]] = {}
-        for grapheme, ipa in _DEFAULT_ORTHO_TO_IPA:
-            g_map[norm_fn(grapheme)] = [normalise_ipa_symbol(ipa)]
+        clusters = _split_clusters(word)
+        if not clusters:
+            return []
 
-        # Mid priority: adaptive resolved phoneme_map (shortest base phone wins on intentional ties)
+        # Build multi-valued grapheme-cluster trie preserving ALL intentional homographs.
+        # Entry tuple: (ipa_phones, priority) where higher priority wins ordering (3=explicit, 2=adaptive, 1=fallback).
+        trie: dict[tuple[str, ...], list[tuple[list[str], int]]] = {}
+        # Also track primary single-choice map for right-environment lookahead
+        primary_map: dict[str, list[str]] = {}
+
+        def _add_entry(grapheme: str, ipa_seq: list[str], priority: int) -> None:
+            g_clusters = _split_clusters(grapheme)
+            if not g_clusters:
+                return
+            norm_seq = [normalise_ipa_symbol(p) for p in ipa_seq]
+            bucket = trie.setdefault(g_clusters, [])
+            for idx, (existing_seq, existing_prio) in enumerate(bucket):
+                if existing_seq == norm_seq:
+                    if priority > existing_prio:
+                        bucket[idx] = (norm_seq, priority)
+                    return
+            bucket.append((norm_seq, priority))
+            gk = "".join(g_clusters)
+            if priority >= 2 or gk not in primary_map:
+                primary_map[gk] = norm_seq
+
+        # 1. Lowest priority: static generic fallback for unseen letters
+        for grapheme, ipa in _DEFAULT_ORTHO_TO_IPA:
+            _add_entry(grapheme, [ipa], 1)
+
+        # 2. Mid priority: adaptive resolved phoneme_map
         for ipa_seg, graph in sorted(
-            resolved.phoneme_map.items(),
+            resolved_map := self.resolve_orthography().phoneme_map.items(),
             key=lambda kv: (len(kv[0]), kv[0]),
             reverse=True,
         ):
             if graph:
-                g_key = norm_fn(graph)
-                g_map[g_key] = [normalise_ipa_symbol(ipa_seg)]
+                _add_entry(graph, [ipa_seg], 2)
+        _ = resolved_map
 
-        # Unconditional explicit orthography_rules (highest priority)
+        # 3. Highest priority: unconditional explicit orthography_rules
         for rule in reversed(self.orthography_rules):
             if rule.grapheme and rule.left_env is None and rule.right_env is None:
-                g_key = norm_fn(rule.grapheme)
-                g_map[g_key] = [normalise_ipa_symbol(p) for p in rule.ipa_pattern]
+                _add_entry(rule.grapheme, list(rule.ipa_pattern), 3)
 
+        max_trie_len = max((len(k) for k in trie), default=1)
         # Contextual explicit orthography_rules (B1-18)
-        ctx_rules = [
-            rule
-            for rule in self.orthography_rules
-            if rule.grapheme and (rule.left_env is not None or rule.right_env is not None)
-        ]
-        ctx_rules.sort(key=lambda r: len(r.grapheme), reverse=True)
+        ctx_rules: list[tuple[tuple[str, ...], OrthographyRule]] = []
+        for rule in self.orthography_rules:
+            if rule.grapheme and (rule.left_env is not None or rule.right_env is not None):
+                rc = _split_clusters(rule.grapheme)
+                if rc:
+                    ctx_rules.append((rc, rule))
+        ctx_rules.sort(key=lambda pair: len(pair[0]), reverse=True)
 
         tone_order = list(self.prosody.tones) if self.prosody.tones else list(CANONICAL_TONES)
-        custom_tone_markers: list[tuple[str, str]] = []
+        custom_tone_markers: list[tuple[tuple[str, ...], str]] = []
         if eff_prosody == "custom" and self.prosody.system == "tone":
-            custom_tone_markers = sorted(
-                [(mk, t_code) for t_code, mk in self.prosody.orthography_markers.items() if mk],
-                key=lambda kv: len(kv[0]),
-                reverse=True,
-            )
+            for t_code, mk in self.prosody.orthography_markers.items():
+                if mk:
+                    mc = _split_clusters(mk)
+                    if mc:
+                        custom_tone_markers.append((mc, t_code))
+            custom_tone_markers.sort(key=lambda kv: len(kv[0]), reverse=True)
 
-        keys = sorted(g_map.keys(), key=len, reverse=True)
-        phones: list[str] = []
-        i = 0
-        while i < len(word):
-            # 1. Check contextual orthography_rules first
-            ctx_hit = False
-            for rule in ctx_rules:
-                rk = norm_fn(rule.grapheme)
-                if not word.startswith(rk, i):
+        def _strip_prosody_cluster(cluster: str) -> tuple[str, list[str]]:
+            nfd = unicodedata.normalize("NFD", cluster)
+            base_parts = [c for c in nfd if c not in _TONE_DIACRITIC_CHARS]
+            tone_parts = [c for c in nfd if c in _TONE_DIACRITIC_CHARS]
+            base_str = unicodedata.normalize("NFC", "".join(base_parts)).replace("c\u0327", "\u00e7")
+            return norm_fn(base_str), tone_parts
+
+        def _apply_tone_to_phones(seq: list[str], t_code: str) -> list[str]:
+            if not seq:
+                return seq
+            out = list(seq)
+            out[-1] = parse_segment(out[-1]).with_updates(tone=t_code).canonical_str(
+                ipa_tone_style="chao", include_prosody=True
+            )
+            return out
+
+        n = len(clusters)
+        results: dict[tuple[str, ...], tuple[int, int, int, int]] = {}
+        # Score tuple (higher is better): (no_fallback, sum_priority, -legal_violations, -len_phones, match_bonus)
+        memo_visited: set[tuple[int, tuple[str, ...]]] = set()
+        raw_hits: list[tuple[list[str], int, int, int]] = []  # (phones, prio_sum, ctx_bonus, fallback_drops)
+        hard_node_budget = [0]
+
+        def _seq_violations(seq: list[str]) -> int:
+            v = 0
+            for k in range(len(seq) - 1):
+                if not self.phonotactics.can_sequence_occur(seq[k], seq[k + 1], _ENGINE):
+                    v += 1
+            return v
+
+        def _dfs(pos: int, acc: list[str], prio_sum: int, ctx_bonus: int, fb_drops: int) -> None:
+            if hard_node_budget[0] >= 256 or len(raw_hits) >= max_candidates * 4:
+                return
+            hard_node_budget[0] += 1
+            if pos == n:
+                if acc:
+                    raw_hits.append((list(acc), prio_sum, ctx_bonus, fb_drops))
+                return
+            state_key = (pos, tuple(acc[-2:]))
+            if len(memo_visited) > 512 and state_key in memo_visited:
+                return
+            memo_visited.add(state_key)
+
+            # 1. Contextual explicit orthography rules
+            for r_cl, rule in ctx_rules:
+                r_len = len(r_cl)
+                if pos + r_len > n or clusters[pos : pos + r_len] != r_cl:
                     continue
                 if rule.left_env is not None:
-                    if not phones:
+                    if not acc:
                         left_ok = "#" in rule.left_env
                     else:
-                        lp_full = self._strip_suprasegmental_for_ortho(phones[-1])
-                        lp_base = _ENGINE.split_phone(phones[-1])[0]
+                        lp_full = self._strip_suprasegmental_for_ortho(acc[-1])
+                        lp_base = _ENGINE.split_phone(acc[-1])[0]
                         left_ok = lp_full in rule.left_env or lp_base in rule.left_env
                     if not left_ok:
                         continue
                 if rule.right_env is not None:
-                    end_i = i + len(rk)
-                    if end_i >= len(word):
+                    end_i = pos + r_len
+                    if end_i >= n:
                         right_ok = "#" in rule.right_env
                     else:
+                        nxt_c = clusters[end_i]
                         right_cands = [
-                            g_map[k][0] for k in keys if word.startswith(k, end_i)
+                            seq[0] for seq, _ in trie.get((nxt_c,), []) if seq
                         ]
-                        r_ch = normalise_ipa_symbol(word[end_i])
+                        r_ch = normalise_ipa_symbol(nxt_c)
                         right_ok = any(
                             rc in rule.right_env or _ENGINE.split_phone(rc)[0] in rule.right_env
                             for rc in right_cands
                         ) or (r_ch in rule.right_env)
                     if not right_ok:
                         continue
-                phones.extend(normalise_ipa_symbol(p) for p in rule.ipa_pattern)
-                i += len(rk)
-                ctx_hit = True
-                break
-            if ctx_hit:
-                continue
+                _dfs(
+                    pos + r_len,
+                    acc + [normalise_ipa_symbol(p) for p in rule.ipa_pattern],
+                    prio_sum + 4 * r_len,
+                    ctx_bonus + 1,
+                    fb_drops,
+                )
 
-            # 2. Check numeric or custom tone markers after syllable/vowel (B1-18)
-            if eff_prosody == "numbers" and self.prosody.system == "tone" and word[i].isdigit() and phones:
-                t_idx = int(word[i]) - 1
+            # 2. Numeric or custom tone markers after syllable/vowel (B1-18)
+            cur_cl = clusters[pos]
+            if eff_prosody == "numbers" and self.prosody.system == "tone" and cur_cl.isdigit() and acc:
+                t_idx = int(cur_cl) - 1
                 if 0 <= t_idx < len(tone_order):
                     t_chao = TONE_TO_CHAO.get(tone_order[t_idx], "")
                     if t_chao:
-                        for j in range(len(phones) - 1, -1, -1):
-                            if _ENGINE.matches(phones[j], {"syl": True}):
-                                phones[j] = parse_segment(phones[j]).with_updates(
+                        new_acc = list(acc)
+                        for j in range(len(new_acc) - 1, -1, -1):
+                            if _ENGINE.matches(new_acc[j], {"syl": True}):
+                                new_acc[j] = parse_segment(new_acc[j]).with_updates(
                                     tone=tone_order[t_idx]
                                 ).canonical_str(ipa_tone_style="chao", include_prosody=True)
                                 break
-                i += 1
-                continue
-            if custom_tone_markers and phones:
-                mk_hit = False
-                for mk, t_code in custom_tone_markers:
-                    if word.startswith(mk, i):
-                        for j in range(len(phones) - 1, -1, -1):
-                            if _ENGINE.matches(phones[j], {"syl": True}):
-                                phones[j] = parse_segment(phones[j]).with_updates(
+                        _dfs(pos + 1, new_acc, prio_sum + 2, ctx_bonus, fb_drops)
+                        return
+
+            if custom_tone_markers and acc:
+                for mc, t_code in custom_tone_markers:
+                    m_len = len(mc)
+                    if pos + m_len <= n and clusters[pos : pos + m_len] == mc:
+                        new_acc = list(acc)
+                        for j in range(len(new_acc) - 1, -1, -1):
+                            if _ENGINE.matches(new_acc[j], {"syl": True}):
+                                new_acc[j] = parse_segment(new_acc[j]).with_updates(
                                     tone=t_code
                                 ).canonical_str(ipa_tone_style="chao", include_prosody=True)
                                 break
-                        i += len(mk)
-                        mk_hit = True
-                        break
-                if mk_hit:
+                        _dfs(pos + m_len, new_acc, prio_sum + 2 * m_len, ctx_bonus, fb_drops)
+                        return
+
+            # 3. Multi-cluster trie matches (longest first so best candidate surfaces first)
+            matched_any = False
+            max_end = min(n, pos + max_trie_len)
+            for end in range(max_end, pos, -1):
+                span = clusters[pos:end]
+                entries = trie.get(span)
+                if not entries:
                     continue
+                matched_any = True
+                sorted_entries = sorted(entries, key=lambda ep: ep[1], reverse=True)
+                for seq, prio in sorted_entries:
+                    _dfs(end, acc + seq, prio_sum + prio * (end - pos), ctx_bonus, fb_drops)
 
-            # 3. Longest unconditional grapheme match
-            hit = False
-            for k in keys:
-                if word.startswith(k, i):
-                    phones.extend(g_map[k])
-                    i += len(k)
-                    hit = True
-                    break
-            if not hit:
-                # 4. Decompose full combining cluster (fixes ã́ -> ã˥! B1-18)
-                nfd_tail = unicodedata.normalize("NFD", word[i])
-                j_end = i + 1
-                while j_end < len(word) and unicodedata.combining(word[j_end]) > 0:
-                    nfd_tail += unicodedata.normalize("NFD", word[j_end])
-                    j_end += 1
-
-                if strip_prosody_diac:
-                    base_parts = [c for c in nfd_tail if c not in _TONE_DIACRITIC_CHARS]
-                    tone_parts = [c for c in nfd_tail if c in _TONE_DIACRITIC_CHARS]
-                    if tone_parts and base_parts:
-                        stripped = norm_fn("".join(base_parts))
-                        mapped = list(
-                            g_map.get(
-                                stripped,
-                                g_map.get(
-                                    unicodedata.normalize("NFD", stripped),
-                                    [normalise_ipa_symbol(stripped)] if stripped[:1].isalpha() else [],
-                                ),
-                            )
-                        )
-                        if not mapped and len(base_parts) > 1:
-                            # e.g. 'ã́' where base_parts = ['a', '\u0303'] -> map 'a' + keep '\u0303'
-                            b0 = norm_fn(base_parts[0])
-                            extra_m = "".join(base_parts[1:])
-                            mapped_b = list(g_map.get(b0, [normalise_ipa_symbol(b0)]))
-                            if mapped_b:
-                                mapped_b[-1] = mapped_b[-1] + extra_m
-                                mapped = mapped_b
-                        if mapped and self.prosody.system == "tone":
+            # 4. Channel B prosody-diacritic-stripped vowel cluster (e.g. ą́ -> ã˥, ã́ -> ã˥, á -> a˥, a᷈ -> a˧˦˧)
+            if strip_prosody_diac:
+                stripped, tone_parts = _strip_prosody_cluster(cur_cl)
+                if tone_parts and stripped:
+                    sub_entries = trie.get((stripped,))
+                    cands_seqs: list[tuple[list[str], int]] = []
+                    if sub_entries:
+                        cands_seqs.extend((list(s), p) for s, p in sub_entries)
+                    else:
+                        nfd_s = unicodedata.normalize("NFD", stripped)
+                        if len(nfd_s) > 1 and nfd_s[0] in trie:
+                            b0_str = nfd_s[0]
+                            extra_m = nfd_s[1:]
+                            for s, p in trie.get((b0_str,), []):
+                                if s:
+                                    ns = list(s)
+                                    ns[-1] = ns[-1] + extra_m
+                                    cands_seqs.append((ns, p))
+                        elif stripped[:1].isalpha():
+                            cands_seqs.append(([normalise_ipa_symbol(stripped)], 0))
+                    for seq, prio in cands_seqs:
+                        if self.prosody.system == "tone":
                             t_code = DIACRITIC_TO_TONE.get(tone_parts[-1])
                             if t_code is not None:
-                                mapped[-1] = parse_segment(mapped[-1]).with_updates(
-                                    tone=t_code
-                                ).canonical_str(ipa_tone_style="chao", include_prosody=True)
-                        elif mapped and self.prosody.system == "pitch_drop" and "\u0301" in tone_parts:
-                            mapped[-1] = parse_segment(mapped[-1]).with_updates(
+                                seq = _apply_tone_to_phones(seq, t_code)
+                        elif self.prosody.system == "pitch_drop" and "\u0301" in tone_parts and seq:
+                            seq = list(seq)
+                            seq[-1] = parse_segment(seq[-1]).with_updates(
                                 downstep=True
                             ).canonical_str(ipa_tone_style="chao", include_prosody=True)
-                        phones.extend(mapped)
-                        i = j_end
-                        continue
-                ch = word[i]
-                if ch.isalpha():
-                    phones.append(normalise_ipa_symbol(ch))
-                elif unicodedata.combining(ch) == 0 and ch in g_map:
-                    phones.extend(g_map[ch])
-                i = j_end
-        return [phones] if phones else []
+                        _dfs(pos + 1, acc + seq, prio_sum + prio, ctx_bonus, fb_drops)
+                        matched_any = True
+
+            # 5. Unmapped single-cluster fallback so decoding never stalls
+            if not matched_any:
+                if cur_cl[:1].isalpha():
+                    _dfs(pos + 1, acc + [normalise_ipa_symbol(cur_cl)], prio_sum, ctx_bonus, fb_drops + 1)
+                else:
+                    _dfs(pos + 1, acc, prio_sum, ctx_bonus, fb_drops + 1)
+
+        _dfs(0, [], 0, 0, 0)
+
+        # If any exact (zero-fallback-drop) parse exists, discard parses that dropped unmapped characters.
+        exact_hits = [h for h in raw_hits if h[3] == 0]
+        use_hits = exact_hits if exact_hits else raw_hits
+
+        for seq, prio_sum, ctx_bonus, fb_drops in use_hits:
+            key = tuple(seq)
+            score = (-fb_drops, prio_sum + ctx_bonus * 2, -_seq_violations(seq), -len(seq))
+            prev = results.get(key)
+            if prev is None or score > prev:
+                results[key] = score
+
+        ranked = sorted(results.items(), key=lambda kv: kv[1], reverse=True)
+        return [list(k) for k, _ in ranked[:max_candidates]]
 
     @staticmethod
     def _strip_suprasegmental_for_ortho(phone: str) -> str:

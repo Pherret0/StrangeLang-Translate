@@ -224,6 +224,18 @@ _LATIN_ANCHOR: dict[str, str] = {
     "u": "u", "ʊ": "u", "ʉ": "u", "ɯ": "u",
 }
 
+# 4-Channel CSP combining-mark partitions (C1-1):
+# Channel A = base letter/digraph, B = above-base (<=1/base; prosody-exclusive on vowels when active),
+# C = below-base (<=1/base), D = post-base modifiers / doubling.
+_CHANNEL_B_ABOVE: frozenset[str] = frozenset({
+    "\u0300", "\u0301", "\u0302", "\u0303", "\u0304", "\u0306", "\u0307", "\u0308",
+    "\u030a", "\u030b", "\u030c", "\u030f", "\u0311", "\u1dc8", "\u1dc9",
+})
+_CHANNEL_C_BELOW: frozenset[str] = frozenset({
+    "\u0323", "\u0325", "\u0327", "\u0328", "\u0331",
+})
+_CHANNEL_C_POOL: tuple[str, ...] = ("\u0328", "\u0323", "\u0331", "\u0327")
+
 _LATIN_DIACRITIC_POOL = [
     "\u030c",  # caron
     "\u0302",  # circumflex
@@ -242,6 +254,26 @@ _LATIN_DIACRITIC_POOL = [
     "\u0304",  # macron
     "\u030f",  # double grave
 ]
+
+
+def _channel_violation(
+    grapheme: str,
+    *,
+    is_vowel: bool = False,
+    prosody_diacritics_active: bool = False,
+) -> str | None:
+    """Return a violation message if `grapheme` violates the 4-channel CSP diacritic rules."""
+    for unit in _grapheme_units(grapheme):
+        nfd = unicodedata.normalize("NFD", unit)
+        above_count = sum(1 for ch in nfd[1:] if ch in _CHANNEL_B_ABOVE)
+        below_count = sum(1 for ch in nfd[1:] if ch in _CHANNEL_C_BELOW)
+        if above_count > 1:
+            return f"grapheme '{grapheme}' stacks {above_count} above-base (Channel B) marks"
+        if below_count > 1:
+            return f"grapheme '{grapheme}' stacks {below_count} below-base (Channel C) marks"
+        if is_vowel and prosody_diacritics_active and above_count > 0:
+            return f"vowel grapheme '{grapheme}' uses Channel B while prosody diacritics own Channel B"
+    return None
 
 
 def _grapheme_units(grapheme: str) -> list[str]:
@@ -385,12 +417,22 @@ def _pick_candidate(
     capitalisation: CapitalisationPolicy = "sentence_and_proper",
     reserved_single_letters: set[str] | None = None,
     apostrophe_free: bool = True,
+    *,
+    is_vowel: bool = False,
+    prosody_diacritics_active: bool = False,
 ) -> tuple[str, Literal["adaptive_primary", "adaptive_fallback"], str]:
     reasons: list[str] = []
+    # Pass 1: enforce BOTH collision-freedom and 4-channel CSP invariants
     for idx, raw_cand in enumerate(candidates):
         cand = unicodedata.normalize("NFC", raw_cand)
         if style == "ascii_only" and any(ord(ch) >= 128 for ch in cand):
             reasons.append(f"'{cand}' is non-ASCII")
+            continue
+        ch_err = _channel_violation(
+            cand, is_vowel=is_vowel, prosody_diacritics_active=prosody_diacritics_active
+        )
+        if ch_err is not None:
+            reasons.append(ch_err)
             continue
         err = _collides(cand, phone, assigned, phonotactics, engine, capitalisation)
         if err is None:
@@ -424,6 +466,23 @@ def _pick_candidate(
             fallback_pool.append(anchor + mod1 + "h")
         for n_rep in range(3, 8):
             fallback_pool.append(anchor + "^" * n_rep)
+    elif is_vowel and prosody_diacritics_active:
+        # Channel C below-base marks first so Channel B stays exclusively reserved for prosody
+        for mark in _CHANNEL_C_POOL:
+            cand_m = unicodedata.normalize("NFC", anchor + mark)
+            if cand_m not in fallback_pool:
+                fallback_pool.append(cand_m)
+        if style == "readable":
+            for suf in ("h", "x", "q"):
+                if suf != anchor and suf not in reserved:
+                    fallback_pool.append(anchor + suf)
+        if capitalisation == "none":
+            fallback_pool.append(anchor.upper())
+        # Last-resort Channel B fallback only if every Channel C & A/D slot collided
+        for mark in _LATIN_DIACRITIC_POOL:
+            cand_m = unicodedata.normalize("NFC", anchor + mark)
+            if cand_m not in fallback_pool:
+                fallback_pool.append(cand_m)
     else:
         for mark in _LATIN_DIACRITIC_POOL:
             cand_m = unicodedata.normalize("NFC", anchor + mark)
@@ -438,6 +497,21 @@ def _pick_candidate(
                 if cand_2 not in fallback_pool:
                     fallback_pool.append(cand_2)
 
+    for fb in fallback_pool:
+        cand_fb = unicodedata.normalize("NFC", fb)
+        if style == "ascii_only" and any(ord(ch) >= 128 for ch in cand_fb):
+            continue
+        if _collides(cand_fb, phone, assigned, phonotactics, engine, capitalisation) is None:
+            if (
+                not (is_vowel and prosody_diacritics_active)
+                or _channel_violation(cand_fb, is_vowel=True, prosody_diacritics_active=True) is None
+            ):
+                return (
+                    cand_fb,
+                    "adaptive_fallback",
+                    f"promotes to '{cand_fb}' ({'; '.join(reasons)})",
+                )
+    # Absolute last resort when Channel B prosody could not be avoided
     for fb in fallback_pool:
         cand_fb = unicodedata.normalize("NFC", fb)
         if style == "ascii_only" and any(ord(ch) >= 128 for ch in cand_fb):
@@ -722,6 +796,8 @@ def resolve_orthography(
             capitalisation=capitalisation,
             reserved_single_letters=reserved_single_letters,
             apostrophe_free=(not has_contrastive_ejectives and "'" not in assigned.values()),
+            is_vowel=(phone in bv_set),
+            prosody_diacritics_active=bool(reserved_prosody_marks),
         )
 
     # Seed explicit unconditional single-segment rules first so adaptive solver respects them
@@ -1743,6 +1819,9 @@ def resolve_orthography(
                     feature_strategies["nasalisation"] = "trailing_h"
                 elif style == "ascii_only":
                     feature_strategies["nasalisation"] = "ascii_tilde"
+                elif reserved_prosody_marks:
+                    # Channel C ogonek keeps Channel B exclusively reserved for prosody diacritics
+                    feature_strategies["nasalisation"] = "ogonek"
                 else:
                     feature_strategies["nasalisation"] = "tilde"
 
@@ -1870,12 +1949,19 @@ def resolve_orthography(
                 for k, v in assigned.items()
             )
 
-        if _has_collision(rendered):
+        if _has_collision(rendered) or (
+            _channel_violation(
+                rendered,
+                is_vowel=is_vowel,
+                prosody_diacritics_active=prosody_active,
+            )
+            is not None
+        ):
             alt_candidates: list[str] = []
             # Try explicit fallback strategies for whichever stacked features are active
             alt_strats_list: list[dict[str, str]] = []
             if active_feats.get("sg"):
-                for a_fb in (("ascii_quote", "raised_h") if style == "ascii_only" else ("dot_above", "raised_h", "ascii_quote")):
+                for a_fb in (("ascii_quote", "raised_h") if style == "ascii_only" else ("trailing_h", "dot_above", "raised_h", "ascii_quote")):
                     alt_strats_list.append({**feature_strategies, "aspiration": a_fb})
             if active_feats.get("labialised") and active_feats.get("sg"):
                 alt_strats_list.append({
@@ -1885,7 +1971,23 @@ def resolve_orthography(
                 })
                 alt_strats_list.append({
                     **feature_strategies,
+                    "labialisation": "trailing_w",
+                    "aspiration": "ascii_quote" if style == "ascii_only" else "raised_h",
+                })
+                alt_strats_list.append({
+                    **feature_strategies,
                     "labialisation": "ring_above",
+                    "aspiration": "raised_h",
+                })
+            if active_feats.get("palatalised") and active_feats.get("sg"):
+                alt_strats_list.append({
+                    **feature_strategies,
+                    "palatalisation": "trailing_y" if style != "ascii_only" else "trailing_j",
+                    "aspiration": "trailing_h" if style != "ascii_only" else "ascii_quote",
+                })
+                alt_strats_list.append({
+                    **feature_strategies,
+                    "palatalisation": "trailing_y" if style != "ascii_only" else "trailing_j",
                     "aspiration": "raised_h",
                 })
             if active_feats.get("ejective"):
@@ -1906,9 +2008,22 @@ def resolve_orthography(
                     )
                 )
             for ac in alt_candidates:
-                if not _has_collision(ac):
+                if (
+                    not _has_collision(ac)
+                    and _channel_violation(
+                        ac,
+                        is_vowel=is_vowel,
+                        prosody_diacritics_active=prosody_active,
+                    )
+                    is None
+                ):
                     rendered = ac
                     break
+            else:
+                for ac in alt_candidates:
+                    if not _has_collision(ac):
+                        rendered = ac
+                        break
 
         applied_tags = [k for k, v in active_feats.items() if v]
         src_kind: Literal["adaptive_primary", "adaptive_fallback"] = (

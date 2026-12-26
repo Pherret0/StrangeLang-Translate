@@ -75,6 +75,114 @@ class AffixRule(BaseModel):
         return ".".join(self.features[k].upper() for k in sorted(self.features.keys()))
 
 
+def _parse_conditioning_feature_dict(inner: str, engine: FeatureEngine) -> dict[str, bool]:
+    feats: dict[str, bool] = {}
+    for part in inner.split(","):
+        p = part.strip()
+        if p and p[0] in {"+", "-"}:
+            feats[engine.normalise_feature_name(p[1:].strip())] = p[0] == "+"
+    return feats
+
+
+def affix_conditioning_matches(
+    cond: str | None,
+    stem_ipa: list[str] | None,
+    engine: FeatureEngine | None = None,
+) -> bool:
+    """Evaluate conjunctive ``;``-separated ``AffixRule.conditioning_env`` clauses against *stem_ipa*."""
+    if not cond or not cond.strip() or not stem_ipa:
+        return True
+    if engine is None:
+        from strangelang_translate.models.phonology import get_feature_engine
+
+        engine = get_feature_engine()
+
+    vowels = [p for p in stem_ipa if engine.matches(p, {"syl": True})]
+
+    def _last_harmonic_vowel(axis: str) -> str | None:
+        if not vowels:
+            return None
+        if axis == "front_back":
+            # Skip neutral front unrounded i/e when searching backwards for a harmonic trigger
+            for v in reversed(vowels):
+                f = engine.get_features(v)
+                b, _, _ = engine.split_phone(v)
+                if b in {"i", "e"} and f.get("front") and not f.get("round"):
+                    continue
+                if b in {"a", "ɑ"} or f.get("front") or f.get("back"):
+                    return v
+        return vowels[-1]
+
+    for raw_clause in cond.split(";"):
+        clause = raw_clause.strip()
+        if not clause:
+            continue
+        low = clause.lower()
+        if low == "after_vowel":
+            if not engine.matches(stem_ipa[-1], {"syl": True}):
+                return False
+        elif low == "after_consonant":
+            if engine.matches(stem_ipa[-1], {"syl": True}):
+                return False
+        elif low == "before_vowel":
+            if not engine.matches(stem_ipa[0], {"syl": True}):
+                return False
+        elif low == "before_consonant":
+            if engine.matches(stem_ipa[0], {"syl": True}):
+                return False
+        elif low in {"harmony:front", "harmony:back"}:
+            hv = _last_harmonic_vowel("front_back")
+            if hv is None:
+                continue
+            hf = engine.get_features(hv)
+            hb, _, _ = engine.split_phone(hv)
+            is_back_harmonic = (
+                hb in {"a", "ɑ"}
+                or bool(hf.get("back"))
+                or (bool(hf.get("lo")) and hb != "æ" and not hf.get("front"))
+            )
+            is_front_harmonic = (not is_back_harmonic) and bool(hf.get("front"))
+            if low == "harmony:front" and not is_front_harmonic:
+                return False
+            if low == "harmony:back" and is_front_harmonic:
+                return False
+        elif low in {"harmony:round", "harmony:unround"}:
+            hv = _last_harmonic_vowel("rounding")
+            if hv is None:
+                continue
+            hf = engine.get_features(hv)
+            if low == "harmony:round" and not hf.get("round"):
+                return False
+            if low == "harmony:unround" and hf.get("round"):
+                return False
+        elif low in {"harmony:atr", "harmony:rtr"}:
+            hv = _last_harmonic_vowel("atr")
+            if hv is None:
+                continue
+            hf = engine.get_features(hv)
+            if low == "harmony:atr" and not hf.get("atr"):
+                return False
+            if low == "harmony:rtr" and hf.get("atr"):
+                return False
+        elif low.startswith("final_phone:"):
+            target_p = clause.split(":", 1)[1].strip()
+            if stem_ipa[-1] != target_p and engine.strip_prosody(stem_ipa[-1]) != target_p:
+                return False
+        elif low.startswith("initial_phone:"):
+            target_p = clause.split(":", 1)[1].strip()
+            if stem_ipa[0] != target_p and engine.strip_prosody(stem_ipa[0]) != target_p:
+                return False
+        elif low.startswith("final:[") and clause.endswith("]"):
+            req = _parse_conditioning_feature_dict(clause[7:-1], engine)
+            if not all(engine.matches(stem_ipa[-1], {k: v}) for k, v in req.items()):
+                return False
+        elif low.startswith("initial:[") and clause.endswith("]"):
+            req = _parse_conditioning_feature_dict(clause[9:-1], engine)
+            if not all(engine.matches(stem_ipa[0], {k: v}) for k, v in req.items()):
+                return False
+    return True
+
+
 def resolve_irregular_form(
     lexeme: Lexeme, target_features: dict[str, str]
 ) -> tuple[list[str], list[str], set[str]] | None:
@@ -245,8 +353,9 @@ def resolve_cell_accent(
     # 2. Outermost selected affix with an explicit accent class wins
     if paradigm is not None:
         effective = _effective_case_features(merged, paradigm.affixes)
+        stem_ipa = paradigm.extract_stem(lexeme)
         pref_rules, infix_rules, suf_rules = paradigm._select_affix_rules(
-            effective, only_uncovered=False
+            effective, only_uncovered=False, stem_ipa=stem_ipa
         )
         # Check outer suffixes first, then outer prefixes, then infixes
         for r in reversed(suf_rules):
@@ -315,7 +424,7 @@ class MorphParadigm(BaseModel):
                 return [], base_ipa, [], [v.upper() for _, v in sorted(target_features.items())]
             extra_feats = {k: v for k, v in merged_features.items() if k not in covered}
             pref_rules_x, infix_rules_x, suf_rules_x = self._select_affix_rules(
-                extra_feats, only_uncovered=True
+                extra_feats, only_uncovered=True, stem_ipa=base_ipa
             )
             stem_out = list(base_ipa)
             for irule in infix_rules_x:
@@ -332,7 +441,7 @@ class MorphParadigm(BaseModel):
                 extra_feats = {k: v for k, v in merged_features.items() if k not in covered_keys}
                 # Attach uncovered higher-slot affixes only if paradigm defines an explicit rule for them
                 pref_rules_x, infix_rules_x, suf_rules_x = self._select_affix_rules(
-                    extra_feats, only_uncovered=True
+                    extra_feats, only_uncovered=True, stem_ipa=form_ipa
                 )
                 prefs = form_ipa[:p_len] if 0 < p_len <= len(form_ipa) else []
                 body = form_ipa[p_len:] if 0 < p_len <= len(form_ipa) else list(form_ipa)
@@ -348,7 +457,7 @@ class MorphParadigm(BaseModel):
 
         stem = self.extract_stem(lexeme)
         pref_rules, infix_rules, suf_rules = self._select_affix_rules(
-            merged_features, only_uncovered=False
+            merged_features, only_uncovered=False, stem_ipa=stem
         )
         for irule in infix_rules:
             stem, _ = apply_infix_to_stem(stem, irule.ipa, irule.infix_anchor)
@@ -363,7 +472,10 @@ class MorphParadigm(BaseModel):
         return prefixes + stem + suffixes, gloss
 
     def _select_affix_rules(
-        self, target_features: dict[str, str], only_uncovered: bool = False
+        self,
+        target_features: dict[str, str],
+        only_uncovered: bool = False,
+        stem_ipa: list[str] | None = None,
     ) -> tuple[list[AffixRule], list[AffixRule], list[AffixRule]]:
         effective_features = _effective_case_features(target_features, self.affixes)
 
@@ -373,13 +485,20 @@ class MorphParadigm(BaseModel):
                 continue
             if only_uncovered and not any(k in effective_features for k in rule.features):
                 continue
-            if rule.matches(effective_features):
-                slot_candidates.setdefault((rule.position, rule.slot), []).append(rule)
+            if not rule.matches(effective_features):
+                continue
+            if stem_ipa and rule.conditioning_env and not affix_conditioning_matches(rule.conditioning_env, stem_ipa):
+                continue
+            slot_candidates.setdefault((rule.position, rule.slot), []).append(rule)
 
         selected: list[AffixRule] = []
         for (_, _), rules in sorted(slot_candidates.items(), key=lambda item: item[0]):
-            # Prefer highest specificity (most matched features), then source-backed rules
-            rules.sort(key=lambda r: (len(r.features), 1 if r.ipa else 0), reverse=True)
+            # Prefer highest specificity (most matched features), conditioned allomorphs over defaults,
+            # then overt (non-empty) affixes.
+            rules.sort(
+                key=lambda r: (len(r.features), 1 if r.conditioning_env else 0, 1 if r.ipa else 0),
+                reverse=True,
+            )
             selected.append(rules[0])
 
         # Prefixes order outwardly from stem: highest slot outermost, slot 1 closest to stem (3-2-1-STEM)
@@ -389,15 +508,40 @@ class MorphParadigm(BaseModel):
         return prefixes, infixes, suffixes
 
     def _select_affixes(
-        self, target_features: dict[str, str], only_uncovered: bool = False
+        self,
+        target_features: dict[str, str],
+        only_uncovered: bool = False,
+        stem_ipa: list[str] | None = None,
     ) -> tuple[list[str], list[str], list[str]]:
         pref_rules, infix_rules, suf_rules = self._select_affix_rules(
-            target_features, only_uncovered=only_uncovered
+            target_features, only_uncovered=only_uncovered, stem_ipa=stem_ipa
         )
         prefixes = [p for r in pref_rules for p in r.ipa]
         suffixes = [p for r in suf_rules for p in r.ipa]
         gloss = [r.format_gloss() for r in (pref_rules + infix_rules + suf_rules)]
         return prefixes, suffixes, gloss
+
+    def estimated_cell_count(self) -> int:
+        """Compute reachable distinct feature-bundle count without allocating the full grid."""
+        if not self.affixes:
+            return 1
+        slots: dict[tuple[str, int], set[str]] = {}
+        oblig = set(self.obligatory_dimensions)
+        slot_has_oblig: dict[tuple[str, int], bool] = {}
+        for rule in self.affixes:
+            sk = (rule.position, rule.slot)
+            slots.setdefault(sk, set()).add(serialise_feature_key(rule.features))
+            if any(d in oblig for d in rule.features):
+                slot_has_oblig[sk] = True
+        total = 1
+        for sk, feat_keys in slots.items():
+            # Optional slots contribute (k + 1) including zero/omitted option; obligatory contribute k.
+            k = len(feat_keys)
+            factor = k if (slot_has_oblig.get(sk) and k > 0) else (k + 1)
+            total *= max(1, factor)
+            if total > 1_000_000:
+                return total
+        return total
 
     def required_dimensions(self) -> dict[str, set[str]]:
         """Return feature dimensions and observed values required by this paradigm."""
@@ -409,22 +553,33 @@ class MorphParadigm(BaseModel):
             dims.setdefault(dim, set())
         return {k: v for k, v in dims.items() if len(v) > 1 or k in self.obligatory_dimensions}
 
-    def enumerate_cell_bundles(self, lexeme: Lexeme) -> list[dict[str, str]]:
-        """Return all deduplicated reachable feature bundles across paradigm slots."""
+    def enumerate_cell_bundles(
+        self, lexeme: Lexeme, max_cells: int | None = None
+    ) -> list[dict[str, str]]:
+        """Return deduplicated reachable feature bundles across paradigm slots (no hidden 48-cell cap)."""
         slots: dict[tuple[str, int], list[AffixRule]] = {}
         for rule in self.affixes:
             slots.setdefault((rule.position, rule.slot), []).append(rule)
 
         bundles: list[dict[str, str]] = [dict(lexeme.inherent_features)]
         for (_, _), rules in sorted(slots.items(), key=lambda x: x[0]):
+            # Deduplicate identical feature bundles within the slot (e.g. conditioned allomorphs)
+            unique_feat_rules: list[AffixRule] = []
+            seen_fk: set[str] = set()
+            for r in rules:
+                fk = serialise_feature_key(r.features)
+                if fk not in seen_fk:
+                    seen_fk.add(fk)
+                    unique_feat_rules.append(r)
+
             new_bundles: list[dict[str, str]] = []
-            for b in bundles[:48]:
+            iter_bundles = bundles[:max_cells] if max_cells is not None else bundles
+            for b in iter_bundles:
                 new_bundles.append(b)
-                for r in rules:
+                for r in unique_feat_rules:
                     conflict = any(k in b and b[k] != v for k, v in r.features.items())
                     if not conflict:
-                        merged = {**b, **r.features}
-                        new_bundles.append(merged)
+                        new_bundles.append({**b, **r.features})
             if new_bundles:
                 dedup: dict[str, dict[str, str]] = {}
                 for nb in new_bundles:
@@ -437,6 +592,8 @@ class MorphParadigm(BaseModel):
             ]
             if complete:
                 bundles = complete
+        if max_cells is not None and len(bundles) > max_cells:
+            bundles = bundles[:max_cells]
         return bundles or [dict(lexeme.inherent_features)]
 
     def enumerate_forms(self, lexeme: Lexeme) -> list[tuple[dict[str, str], list[str]]]:

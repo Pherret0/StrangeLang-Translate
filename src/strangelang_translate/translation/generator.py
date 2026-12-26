@@ -343,24 +343,27 @@ class ConlangGenerator:
         self._ctx()["on_token_rendered"] = on_token_rendered
         try:
             if unresolved and disambiguation_mode == "prompt_payload":
-                # Build a preview using recommended options, but mark needs_disambiguation
-                preview_ir, _ = apply_manual_tags_to_ir(ir, all_prompts, tags, auto_fallback=True)
-                out = self._realize_ir(
-                    preview_ir, target, oov_mode, donor_state, declarative_oov_chain, oov_cache=oov_cache
-                )
-                out.status = "needs_disambiguation"
-                out.unresolved_prompts = unresolved
-                out.applied_tags = dict(tags)
-                return out
+                # C2-5: only block translation when at least one prompt is severity="blocking".
+                # Silent-default prompts apply recommended defaults automatically for post-review.
+                has_blocking = any(p.severity == "blocking" for p in unresolved)
+                if has_blocking:
+                    preview_ir, _ = apply_manual_tags_to_ir(ir, all_prompts, tags, auto_fallback=True)
+                    out = self._realize_ir(
+                        preview_ir, target, oov_mode, donor_state, declarative_oov_chain, oov_cache=oov_cache
+                    )
+                    out.status = "needs_disambiguation"
+                    out.unresolved_prompts = unresolved
+                    out.applied_tags = dict(tags)
+                    return out
 
             resolved_ir, applied = apply_manual_tags_to_ir(
-                ir, all_prompts, tags, auto_fallback=(disambiguation_mode == "auto" or bool(tags))
+                ir, all_prompts, tags, auto_fallback=(disambiguation_mode in {"auto", "prompt_payload"} or bool(tags))
             )
             out = self._realize_ir(
                 resolved_ir, target, oov_mode, donor_state, declarative_oov_chain, oov_cache=oov_cache
             )
             out.applied_tags = {**tags, **applied}
-            if unresolved and disambiguation_mode == "auto":
+            if unresolved and disambiguation_mode in {"auto", "prompt_payload"}:
                 out.unresolved_prompts = unresolved
             return out
         finally:
@@ -403,6 +406,7 @@ class ConlangGenerator:
         is_transitive = obj is not None
 
         verb_features = dict(root.features)
+        subj_lex = self._resolve_lexeme(subj, dict(subj.features), target) if subj is not None else None
         if subj is not None:
             if "Person" in subj.features:
                 verb_features["Person"] = subj.features["Person"]
@@ -412,12 +416,95 @@ class ConlangGenerator:
                 verb_features["Number"] = subj.features["Number"]
             if "Clusivity" in subj.features:
                 verb_features["Clusivity"] = subj.features["Clusivity"]
+            # Propagate subject nominal class/gender/animacy to verb if paradigm references it (C1-5)
+            subj_combined = {**(subj_lex.inherent_features if subj_lex else {}), **subj.features}
+            for agr_k in ("Gender", "NounClass", "Animacy"):
+                if agr_k in subj_combined and any(
+                    agr_k in a.features for p in target.paradigms.values() if p.pos == "VERB" for a in p.affixes
+                ):
+                    verb_features.setdefault(agr_k, subj_combined[agr_k])
+
+        # Detect reflexive object -> Voice=Refl when target marks reflexive voice (C1-5)
+        absorb_refl_obj = False
+        if (
+            obj is not None
+            and (obj.features.get("Reflex") == "Yes" or (obj.source_span or "").lower() in {
+                "myself", "yourself", "himself", "herself", "itself", "ourselves", "yourselves", "themselves"
+            })
+            and (
+                self._paradigm_has_feature(target, "VERB", "Voice", "Refl")
+                or "Voice=Refl" in target.syntax.analytic_markers
+            )
+        ):
+            verb_features["Voice"] = "Refl"
+            absorb_refl_obj = True
+
+        # Polypersonal object indexing (ObjPerson / ObjNumber — C1-5)
+        if obj is not None and not absorb_refl_obj:
+            verb_features["ObjPerson"] = obj.features.get("Person", "3")
+            verb_features["ObjNumber"] = obj.features.get("Number", "Sing")
+
+        # Aspect fallback Prog -> Ipfv and habitual adverb trigger -> Hab (C1-5)
+        if (
+            verb_features.get("Aspect") == "Prog"
+            and not self._paradigm_has_feature(target, "VERB", "Aspect", "Prog")
+            and "Aspect=Prog" not in target.syntax.analytic_markers
+            and (
+                self._paradigm_has_feature(target, "VERB", "Aspect", "Ipfv")
+                or "Aspect=Ipfv" in target.syntax.analytic_markers
+            )
+        ):
+            verb_features["Aspect"] = "Ipfv"
+        elif "Aspect" not in verb_features and (
+            self._paradigm_has_feature(target, "VERB", "Aspect", "Hab")
+            or "Aspect=Hab" in target.syntax.analytic_markers
+        ):
+            if any(
+                t.head_id == root.token_id
+                and t.dep_rel == "advmod"
+                and t.concept_id.split("|", 1)[0].lower() in {"always", "usually", "often"}
+                for t in ir.tokens
+            ):
+                verb_features["Aspect"] = "Hab"
+
+        # Remoteness tense upgrades from lexical adverb cues (C2-2)
+        adv_lemmas = {
+            t.concept_id.split("|", 1)[0].lower()
+            for t in ir.tokens
+            if t.dep_rel == "advmod"
+        }
+        raw_low = (ir.raw_text or "").lower()
+        if (
+            verb_features.get("Tense") == "Past"
+            and (self._paradigm_has_feature(target, "VERB", "Tense", "RemPast") or "Tense=RemPast" in target.syntax.analytic_markers)
+            and ("long ago" in raw_low or "formerly" in adv_lemmas or "anciently" in adv_lemmas)
+        ):
+            verb_features["Tense"] = "RemPast"
+        elif (
+            verb_features.get("Tense") == "Fut"
+            and (self._paradigm_has_feature(target, "VERB", "Tense", "RemFut") or "Tense=RemFut" in target.syntax.analytic_markers)
+            and ("someday" in adv_lemmas or "eventually" in adv_lemmas)
+        ):
+            verb_features["Tense"] = "RemFut"
+
+        # Interrogative mood from punctuation/sentence_type (C1-5)
+        if (
+            (ir.punctuation == "?" or getattr(ir, "sentence_type", "") == "interrogative")
+            and "Mood" not in verb_features
+            and (
+                self._paradigm_has_feature(target, "VERB", "Mood", "Int")
+                or "Mood=Int" in target.syntax.analytic_markers
+            )
+        ):
+            verb_features["Mood"] = "Int"
+
         is_bare_inf = (
             subj is None
             and root.features.get("VerbForm") == "Inf"
             and root.features.get("Tense", "Pres") == "Pres"
             and "Person" not in root.features
             and "Number" not in root.features
+            and root.features.get("Mood") != "Imp"
         )
         if is_bare_inf:
             verb_features.pop("Tense", None)
@@ -426,12 +513,48 @@ class ConlangGenerator:
             verb_features.setdefault("Number", "Sing")
             verb_features.setdefault("Tense", "Pres")
 
+        def _pick_case_for_role(role_name: str, tok_pos: UniversalPOS) -> str:
+            chains: dict[str, tuple[str, ...]] = {
+                "Recipient": ("Dat", "All"),
+                "Beneficiary": ("Ben", "Dat"),
+                "Location": ("Loc",),
+                "Goal": ("All", "Dat", "Loc"),
+                "Source": ("Abl",),
+                "Path": ("Perl", "Loc", "Abl"),
+                "Instrument": ("Ins",),
+                "Comitative": ("Com", "Ins"),
+                "Possessor": ("Gen",),
+                "Partitive": ("Part", "Gen"),
+                "Essive": ("Ess", "Loc", "Nom"),
+                "Vocative": ("Voc", "Nom"),
+            }
+            candidates = chains.get(role_name, ("Abl",))
+            for cand_c in candidates:
+                if self._paradigm_has_case(target, tok_pos, cand_c):
+                    return cand_c
+            return candidates[0]
+
         role_to_case = {
             "Recipient": "Dat",
+            "Beneficiary": "Ben",
             "Location": "Loc",
+            "Goal": "All",
             "Source": "Abl",
+            "Path": "Perl",
             "Instrument": "Ins",
+            "Comitative": "Com",
             "Possessor": "Gen",
+            "Partitive": "Part",
+            "Essive": "Ess",
+            "Vocative": "Voc",
+        }
+        _role_fallback_adp: dict[str, tuple[str, ...]] = {
+            "Beneficiary": ("Recipient",),
+            "Comitative": ("Instrument",),
+            "Goal": ("Location", "Recipient"),
+            "Path": ("Location",),
+            "Essive": ("Location",),
+            "Partitive": ("Possessor", "Source"),
         }
 
         # Realize Noun Phrases (nsubj, obj, iobj, obl)
@@ -453,6 +576,27 @@ class ConlangGenerator:
                 for c in children
                 if c.dep_rel == "det" and c.concept_id not in {"the|DET", "a|DET"}
             ]
+
+            # Upgrade Number=Dual/Trial/Paucal from numeral/quantifier children when target marks them (C1-5, C2-2)
+            if tok.pos == "NOUN":
+                if self._paradigm_has_feature(target, "NOUN", "Number", "Dual") and (
+                    any(c.concept_id in {"two|NUM", "2|NUM"} for c in nummods)
+                    or any(c.concept_id == "both|DET" for c in explicit_dets)
+                ):
+                    tok_feats["Number"] = "Dual"
+                elif self._paradigm_has_feature(target, "NOUN", "Number", "Trial") and (
+                    any(c.concept_id in {"three|NUM", "3|NUM"} for c in nummods)
+                ):
+                    tok_feats["Number"] = "Trial"
+                elif self._paradigm_has_feature(target, "NOUN", "Number", "Paucal") and (
+                    any(c.concept_id in {"four|NUM", "4|NUM", "five|NUM", "5|NUM"} for c in nummods)
+                    or any(c.concept_id.split("|", 1)[0].lower() in {"few", "several"} for c in (*mods, *explicit_dets))
+                ):
+                    tok_feats["Number"] = "Paucal"
+
+            if tok.dep_rel == "vocative":
+                role_case = _pick_case_for_role("Vocative", tok.pos)
+                sem_role = sem_role or "Vocative"
 
             is_verbless_vocative_appos = (
                 tok.dep_rel == "appos" and not any(t.pos == "VERB" for t in ir.tokens)
@@ -540,6 +684,13 @@ class ConlangGenerator:
                 oov_cache=oov_cache,
             )
 
+            # Extract head nominal agreement features (Gender, NounClass, Animacy) for NP propagation (C1-5)
+            np_agree_feats: dict[str, str] = {}
+            head_combined = {**(head_lex.inherent_features if head_lex else {}), **tok_feats}
+            for agr_k in ("Gender", "NounClass", "Animacy"):
+                if agr_k in head_combined:
+                    np_agree_feats[agr_k] = head_combined[agr_k]
+
             comp_items: list[tuple[str, str, RenderedTokenEvent]] = []
             for comp in compounds:
                 visited_ids.add(comp.token_id)
@@ -580,7 +731,7 @@ class ConlangGenerator:
             adj_items: list[tuple[str, str, RenderedTokenEvent]] = []
             for mod in mods:
                 visited_ids.add(mod.token_id)
-                m_feats = {"Case": role_case, "Number": tok_feats["Number"]}
+                m_feats = {**np_agree_feats, "Case": role_case, "Number": tok_feats["Number"]}
                 adj_items.append(
                     self._render_token(
                         mod,
@@ -619,7 +770,7 @@ class ConlangGenerator:
             if explicit_dets:
                 for d_tok in explicit_dets:
                     visited_ids.add(d_tok.token_id)
-                    d_feats = {"Case": role_case, "Number": tok_feats["Number"]}
+                    d_feats = {**np_agree_feats, "Case": role_case, "Number": tok_feats["Number"]}
                     det_items.append(
                         self._render_token(
                             d_tok,
@@ -653,7 +804,7 @@ class ConlangGenerator:
                 if det_id is not None:
                     det_lex = target.find_lexeme_by_id_or_concept(det_id, pos="DET")
                     if det_lex:
-                        det_feats = {"Case": role_case, "Number": num_val}
+                        det_feats = {**np_agree_feats, "Case": role_case, "Number": num_val}
                         det_par = target.get_paradigm("DET", det_lex.inflection_class)
                         d_feat_tags: list[str] = []
                         if det_par is not None:
@@ -709,7 +860,7 @@ class ConlangGenerator:
 
             # Adposition compensation if semantic_role isn't covered by synthetic/irregular case
             used_preposition = False
-            if sem_role and not has_morph_case:
+            if sem_role and sem_role != "Vocative" and not has_morph_case:
                 prep_lemma = tok_feats.get("Prep")
                 adp_lex: Lexeme | None = None
                 adp_concept_key = f"Role={sem_role}"
@@ -718,8 +869,14 @@ class ConlangGenerator:
                     if adp_lex is not None:
                         adp_concept_key = f"{prep_lemma}|ADP"
                 if adp_lex is None:
-                    adp_ref = target.syntax.analytic_markers.get(f"Role={sem_role}")
-                    adp_lex = target.find_lexeme_by_id_or_concept(adp_ref, pos="ADP") if adp_ref else None
+                    for role_cand in (sem_role, *_role_fallback_adp.get(sem_role, ())):
+                        adp_ref = target.syntax.analytic_markers.get(f"Role={role_cand}")
+                        if adp_ref:
+                            found_adp = target.find_lexeme_by_id_or_concept(adp_ref, pos="ADP")
+                            if found_adp is not None:
+                                adp_lex = found_adp
+                                adp_concept_key = f"Role={role_cand}"
+                                break
                 if adp_lex is not None:
                     a_surf = render_lexeme_surface(target, adp_lex, {}, adp_lex.ipa)
                     r_lbl = prep_lemma.upper() if (prep_lemma and adp_concept_key != f"Role={sem_role}") else sem_role[:3].upper()
@@ -769,9 +926,20 @@ class ConlangGenerator:
             else:
                 subj_phrase = realize_np(subj, subj_case)
 
-        obj_phrase: list[tuple[str, str, RenderedTokenEvent]] = realize_np(obj, obj_case) if obj is not None else []
+        if obj is not None and absorb_refl_obj:
+            visited_ids.add(obj.token_id)
+            obj_phrase: list[tuple[str, str, RenderedTokenEvent]] = []
+        else:
+            obj_phrase = realize_np(obj, obj_case) if obj is not None else []
 
-        # Predicate complements (copular acomp/attr/oprd)
+        # Predicate complements (copular acomp/attr/oprd) with subject agreement (C1-5)
+        subj_agree_feats: dict[str, str] = {}
+        if subj is not None:
+            sc_map = {**(subj_lex.inherent_features if subj_lex else {}), **subj.features}
+            for agr_k in ("Gender", "NounClass", "Animacy", "Number"):
+                if agr_k in sc_map:
+                    subj_agree_feats[agr_k] = sc_map[agr_k]
+
         comp_phrases: list[tuple[str, str, RenderedTokenEvent]] = []
         for t in ir.tokens:
             if t.head_id == root.token_id and t.dep_rel in {"acomp", "attr", "oprd"}:
@@ -779,10 +947,11 @@ class ConlangGenerator:
                     comp_phrases.extend(realize_np(t, subj_case))
                 else:
                     visited_ids.add(t.token_id)
+                    c_feats = {**subj_agree_feats, "Case": subj_case} if t.pos == "ADJ" else {}
                     comp_phrases.append(
                         self._render_token(
                             t,
-                            {},
+                            c_feats,
                             target,
                             oov_mode,
                             donor_state,
@@ -793,12 +962,15 @@ class ConlangGenerator:
                         )
                     )
 
-        # Obliques & iobjs
+        # Obliques, vocatives & iobjs
         obl_phrases: list[tuple[str, str, RenderedTokenEvent]] = []
         for t in ir.tokens:
-            if t.head_id == root.token_id and t.dep_rel in {"iobj", "obl"}:
-                role = t.semantic_role or ("Recipient" if t.dep_rel == "iobj" else "Location")
-                c_name = role_to_case.get(role, "Abl")
+            if t.head_id == root.token_id and t.dep_rel in {"iobj", "obl", "vocative"}:
+                if t.dep_rel == "vocative":
+                    role = "Vocative"
+                else:
+                    role = t.semantic_role or ("Recipient" if t.dep_rel == "iobj" else "Location")
+                c_name = _pick_case_for_role(role, t.pos)
                 obl_phrases.extend(realize_np(t, c_name, role))
 
         # Adverbs modifying verb (preserving nested advmod chains such as "over there")
@@ -836,7 +1008,7 @@ class ConlangGenerator:
             if t.head_id == root.token_id and t.dep_rel == "advmod" and t.token_id not in visited_ids:
                 adv_items.extend(realize_adv(t))
 
-        # Render Verb (handling calque_phrase overrides + modal/analytic tense + negation)
+        # Render Verb (handling calque_phrase overrides + modal/analytic TAMV + negation)
         modal_auxs = [
             t
             for t in ir.tokens
@@ -844,6 +1016,13 @@ class ConlangGenerator:
         ]
         for ma in modal_auxs:
             visited_ids.add(ma.token_id)
+        # If target marks Mood=Cond (synthetically or analytically), consume English 'would|AUX' (C1-5)
+        if any(ma.concept_id == "would|AUX" for ma in modal_auxs) and (
+            self._paradigm_has_feature(target, "VERB", "Mood", "Cond")
+            or "Mood=Cond" in target.syntax.analytic_markers
+        ):
+            verb_features["Mood"] = "Cond"
+            modal_auxs = [ma for ma in modal_auxs if ma.concept_id != "would|AUX"]
 
         verb_phrase: list[tuple[str, str, RenderedTokenEvent]] = self._render_verb_cluster(
             root,
@@ -1109,6 +1288,42 @@ class ConlangGenerator:
                         oov_cache=oov_cache,
                     )
                 ]
+
+        # Analytic TAMV markers (Tense, Aspect, Mood, Voice) when not covered synthetically (C1-5)
+        if cluster:
+            extra_particles: list[tuple[str, str, RenderedTokenEvent]] = []
+            for dim_key in ("Voice", "Aspect", "Mood"):
+                dim_val = verb_features.get(dim_key)
+                if not dim_val or (dim_key == "Mood" and dim_val == "Ind"):
+                    continue
+                marker_key = f"{dim_key}={dim_val}"
+                if marker_key in target.syntax.analytic_markers and not self._paradigm_has_feature(
+                    target, "VERB", dim_key, dim_val
+                ):
+                    mk_ref = target.syntax.analytic_markers[marker_key]
+                    mk_lex = target.find_lexeme_by_id_or_concept(mk_ref)
+                    if mk_lex is not None:
+                        mk_surf = render_lexeme_surface(target, mk_lex, {}, mk_lex.ipa)
+                        extra_particles.append(
+                            (
+                                mk_surf,
+                                "".join(mk_lex.ipa),
+                                RenderedTokenEvent(
+                                    surface=mk_surf,
+                                    ipa="".join(mk_lex.ipa),
+                                    concept_id=marker_key,
+                                    pos=mk_lex.pos,
+                                    root_label=dim_val.upper(),
+                                    feature_tags=[],
+                                    is_analytic_marker=True,
+                                ),
+                            )
+                        )
+            if extra_particles:
+                if target.syntax.aux_verb_order == "aux_verb":
+                    cluster = extra_particles + cluster
+                else:
+                    cluster = cluster + extra_particles
 
         # Negation particle if Polarity=Neg
         if verb_features.get("Polarity") == "Neg" and not self._paradigm_has_feature(
