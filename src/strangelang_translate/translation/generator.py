@@ -44,6 +44,89 @@ from strangelang_translate.translation.disambiguation import (
 )
 from strangelang_translate.translation.ir import SentenceIR, TokenIR
 from strangelang_translate.translation.mwe import PERSON_TITLES
+from strangelang_translate.translation.numerals import compose_numeral_value, parse_english_cardinal
+
+_SILVERSTEIN_THRESHOLDS: dict[str, int] = {
+    "none": 99,
+    "pronoun": 5,
+    "proper": 3,
+    "human": 2,
+    "animate": 1,
+    "definite": 0,
+    "all": 0,
+}
+_DSM_THRESHOLDS: dict[str, int] = {
+    "none": 99,
+    "inanimate": 1,
+    "non_human": 2,
+    "non_pronoun": 4,
+}
+_AGENTIVE_INTRANSITIVE_LEMMAS: frozenset[str] = frozenset({
+    "run", "walk", "jump", "swim", "dance", "sing", "laugh", "cry", "speak",
+    "talk", "work", "play", "fight", "sleep", "cough", "sneeze", "fly", "wait",
+})
+_PATIENTIVE_INTRANSITIVE_LEMMAS: frozenset[str] = frozenset({
+    "fall", "die", "break", "melt", "burn", "freeze", "grow", "arrive",
+    "depart", "exist", "be", "appear", "vanish", "sink", "drop", "wake",
+})
+_STAGE_LEVEL_ADJECTIVES: frozenset[str] = frozenset({
+    "tired", "sick", "ill", "happy", "sad", "angry", "hungry", "thirsty",
+    "ready", "open", "closed", "wet", "dry", "hot", "cold", "warm",
+    "alive", "dead", "awake", "asleep", "afraid", "busy", "free", "here", "there",
+})
+_NEGATIVE_INDEFINITES: frozenset[str] = frozenset({
+    "nobody", "nothing", "never", "nowhere", "none", "no", "neither",
+})
+
+
+def _silverstein_rank(tok: TokenIR, lex: Lexeme | None) -> int:
+    if tok.pos == "PRON":
+        return 5 if tok.features.get("Person") in {"1", "2"} else 4
+    if tok.pos == "PROPN":
+        return 3
+    inh = lex.inherent_features if lex is not None else {}
+    anim = tok.features.get("Animacy") or inh.get("Animacy", "")
+    if anim == "Hum":
+        return 2
+    if anim == "Anim":
+        return 1
+    if anim == "Inan":
+        return 0
+    lemma_l = tok.concept_id.split("|", 1)[0].lower()
+    if lemma_l in {"man", "woman", "person", "child", "boy", "girl", "king", "queen", "friend", "enemy"}:
+        return 2
+    if lemma_l in {"dog", "cat", "horse", "bird", "wolf", "bear", "fish", "animal"}:
+        return 1
+    return 0
+
+
+def _attach_clitic_to_item(
+    item: tuple[str, str, RenderedTokenEvent],
+    clitic_ipa: list[str],
+    clitic_surf: str,
+    clitic_gloss: str,
+    *,
+    before: bool,
+    join: str,
+    mesoclitic: bool = False,
+) -> tuple[str, str, RenderedTokenEvent]:
+    surf, ipa, ev = item
+    sep = "" if join == "attach" else ("'" if join == "apostrophe" else ("-" if join == "hyphen" else " "))
+    c_ipa_str = "".join(clitic_ipa)
+    if mesoclitic and len(surf) >= 3:
+        split_at = len(surf) // 2
+        new_surf = f"{surf[:split_at]}{sep}{clitic_surf}{sep}{surf[split_at:]}"
+        new_ipa = f"{ipa[: max(1, len(ipa) // 2)]}={c_ipa_str}={ipa[max(1, len(ipa) // 2) :]}"
+        new_tags = list(ev.feature_tags) + ([clitic_gloss] if clitic_gloss else [])
+    elif before:
+        new_surf = f"{clitic_surf}{sep}{surf}"
+        new_ipa = f"{c_ipa_str}={ipa}"
+        new_tags = ([clitic_gloss] if clitic_gloss else []) + list(ev.feature_tags)
+    else:
+        new_surf = f"{surf}{sep}{clitic_surf}"
+        new_ipa = f"{ipa}={c_ipa_str}"
+        new_tags = list(ev.feature_tags) + ([clitic_gloss] if clitic_gloss else [])
+    return new_surf, new_ipa, ev.model_copy(update={"surface": new_surf, "ipa": new_ipa, "feature_tags": new_tags})
 
 
 class OOVBorrowingRecord(BaseModel):
@@ -520,26 +603,166 @@ class ConlangGenerator:
             verb_features.setdefault("Number", "Sing")
             verb_features.setdefault("Tense", "Pres")
 
-        def _pick_case_for_role(role_name: str, tok_pos: UniversalPOS) -> str:
+        def _pick_case_for_role(
+            role_name: str, tok_pos: UniversalPOS, prep_lemma: str | None = None
+        ) -> str:
+            prep_low = (prep_lemma or "").strip().lower()
+            prep_chains: dict[str, tuple[str, ...]] = {
+                "in": ("Ine", "Loc"),
+                "inside": ("Ine", "Loc"),
+                "within": ("Ine", "Loc"),
+                "into": ("Ill", "All", "Loc"),
+                "out_of": ("Ela", "Abl"),
+                "on": ("Sup", "Loc"),
+                "upon": ("Sup", "Loc"),
+                "onto": ("Subl", "All", "Loc"),
+                "off": ("Del", "Abl"),
+                "off_of": ("Del", "Abl"),
+                "at": ("Ade", "Appr", "Loc"),
+                "by": ("Ade", "Loc"),
+                "near": ("Appr", "Ade", "Loc"),
+                "beside": ("Appr", "Ade", "Loc"),
+                "toward": ("Ori", "All", "Dat"),
+                "towards": ("Ori", "All", "Dat"),
+                "until": ("Term", "All", "Loc"),
+                "up_to": ("Term", "All", "Loc"),
+                "without": ("Abe",),
+                "like": ("Equ", "Sim", "Ess"),
+                "because_of": ("Caus", "Abl"),
+                "against": ("Mal", "Dat"),
+            }
+            if prep_low in prep_chains:
+                for cand_c in prep_chains[prep_low]:
+                    if self._paradigm_has_case(target, tok_pos, cand_c):
+                        return cand_c
             chains: dict[str, tuple[str, ...]] = {
                 "Recipient": ("Dat", "All"),
-                "Beneficiary": ("Ben", "Dat"),
-                "Location": ("Loc",),
-                "Goal": ("All", "Dat", "Loc"),
-                "Source": ("Abl",),
+                "Beneficiary": ("Ben", "Purp", "Dat"),
+                "Location": ("Loc", "Ine", "Ade", "Sup"),
+                "Goal": ("All", "Ill", "Subl", "Dat", "Loc"),
+                "Source": ("Abl", "Ela", "Del"),
                 "Path": ("Perl", "Loc", "Abl"),
                 "Instrument": ("Ins",),
-                "Comitative": ("Com", "Ins"),
+                "Comitative": ("Com", "Prop", "Ins"),
                 "Possessor": ("Gen",),
                 "Partitive": ("Part", "Gen"),
-                "Essive": ("Ess", "Loc", "Nom"),
+                "Essive": ("Ess", "Equ", "Loc", "Nom"),
                 "Vocative": ("Voc", "Nom"),
+                "Terminative": ("Term", "All", "Loc"),
+                "Abessive": ("Abe",),
+                "Proprietive": ("Prop", "Com", "Ins"),
+                "Translative": ("Trans", "Ess", "All"),
+                "Equative": ("Equ", "Sim", "Ess"),
+                "Causal": ("Caus", "Abl"),
+                "Purposive": ("Purp", "Ben", "Dat"),
+                "Malefactive": ("Mal", "Dat"),
             }
             candidates = chains.get(role_name, ("Abl",))
             for cand_c in candidates:
                 if self._paradigm_has_case(target, tok_pos, cand_c):
                     return cand_c
             return candidates[0]
+
+        def _pick_first_attested_case(tok_pos: UniversalPOS, choices: tuple[str, ...]) -> str:
+            for cand_c in choices:
+                if self._paradigm_has_case(target, tok_pos, cand_c):
+                    return cand_c
+            return choices[-1]
+
+        def _resolve_clause_cases(
+            c_root: TokenIR,
+            c_subj: TokenIR | None,
+            c_obj: TokenIR | None,
+            c_subj_lex: Lexeme | None,
+            c_obj_lex: Lexeme | None,
+            *,
+            is_main: bool,
+            c_vf: dict[str, str],
+        ) -> tuple[str, str, str | None]:
+            al = target.syntax.alignment
+            is_tr = c_obj is not None
+            s_pos: UniversalPOS = c_subj.pos if c_subj is not None else "NOUN"
+            o_pos: UniversalPOS = c_obj.pos if c_obj is not None else "NOUN"
+            voice_ov: str | None = None
+
+            if al == "erg_abs":
+                s_c = "Erg" if is_tr else "Abs"
+                o_c = "Abs"
+            elif al == "split_ergative":
+                axis = target.syntax.split_ergative_axis
+                use_erg = False
+                if axis == "tam":
+                    use_erg = (
+                        c_vf.get("Tense") in {"Past", "RemPast"}
+                        or c_vf.get("Aspect") in {"Perf", "Prf"}
+                    )
+                elif axis == "animacy":
+                    s_rank = _silverstein_rank(c_subj, c_subj_lex) if c_subj is not None else 0
+                    use_erg = s_rank < 5
+                else:  # clause_type
+                    use_erg = is_main
+                if use_erg:
+                    s_c = "Erg" if is_tr else "Abs"
+                    o_c = "Abs"
+                else:
+                    s_c = "Nom"
+                    o_c = "Acc"
+            elif al == "active_stative":
+                if is_tr:
+                    s_c = _pick_first_attested_case(s_pos, ("Agt", "Erg", "Nom"))
+                    o_c = _pick_first_attested_case(o_pos, ("Pat", "Abs", "Acc"))
+                else:
+                    v_lem = c_root.concept_id.split("|", 1)[0].lower()
+                    if target.syntax.active_stative_mode == "fluid_s" and c_root.features.get("Volition") == "NonVol":
+                        is_pat = True
+                    else:
+                        is_pat = v_lem in _PATIENTIVE_INTRANSITIVE_LEMMAS and v_lem not in _AGENTIVE_INTRANSITIVE_LEMMAS
+                    s_c = (
+                        _pick_first_attested_case(s_pos, ("Pat", "Abs", "Acc"))
+                        if is_pat
+                        else _pick_first_attested_case(s_pos, ("Agt", "Erg", "Nom"))
+                    )
+                    o_c = _pick_first_attested_case(o_pos, ("Pat", "Abs", "Acc"))
+            elif al == "tripartite":
+                if is_tr:
+                    s_c = "Erg"
+                    o_c = "Acc"
+                else:
+                    s_c = _pick_first_attested_case(s_pos, ("Intr", "Abs", "Nom"))
+                    o_c = "Acc"
+            elif al == "symmetrical_voice":
+                obj_is_def = c_obj is not None and c_obj.features.get("Definiteness") == "Def"
+                if obj_is_def or c_vf.get("Voice") in {"Pass", "PV"}:
+                    voice_ov = "PV"
+                    s_c = _pick_first_attested_case(s_pos, ("Gen", "Erg", "Nom"))
+                    o_c = _pick_first_attested_case(o_pos, ("Nom", "Abs"))
+                else:
+                    voice_ov = "AV"
+                    s_c = _pick_first_attested_case(s_pos, ("Nom", "Abs"))
+                    o_c = _pick_first_attested_case(o_pos, ("Gen", "Acc", "Abs"))
+            else:
+                s_c = "Nom"
+                o_c = "Acc"
+
+            # Silverstein DOM (demote low-animacy/indefinite objects)
+            dom = target.syntax.dom_threshold
+            if dom != "none" and dom != "all" and c_obj is not None:
+                o_rank = _silverstein_rank(c_obj, c_obj_lex)
+                if dom == "definite":
+                    keep_dom = c_obj.features.get("Definiteness") == "Def"
+                else:
+                    keep_dom = o_rank >= _SILVERSTEIN_THRESHOLDS.get(dom, 0)
+                if not keep_dom:
+                    o_c = _pick_first_attested_case(o_pos, ("Abs", "Nom"))
+
+            # Silverstein DSM (demote high-animacy subjects from marked Ergative)
+            dsm = target.syntax.dsm_threshold
+            if dsm != "none" and c_subj is not None and s_c == "Erg":
+                s_rank = _silverstein_rank(c_subj, c_subj_lex)
+                if s_rank >= _DSM_THRESHOLDS.get(dsm, 99):
+                    s_c = _pick_first_attested_case(s_pos, ("Abs", "Nom"))
+
+            return s_c, o_c, voice_ov
 
         role_to_case = {
             "Recipient": "Dat",
@@ -554,6 +777,14 @@ class ConlangGenerator:
             "Partitive": "Part",
             "Essive": "Ess",
             "Vocative": "Voc",
+            "Terminative": "Term",
+            "Abessive": "Abe",
+            "Proprietive": "Prop",
+            "Translative": "Trans",
+            "Equative": "Equ",
+            "Causal": "Caus",
+            "Purposive": "Purp",
+            "Malefactive": "Mal",
         }
         _role_fallback_adp: dict[str, tuple[str, ...]] = {
             "Beneficiary": ("Recipient",),
@@ -820,19 +1051,51 @@ class ConlangGenerator:
             num_items: list[tuple[str, str, RenderedTokenEvent]] = []
             for num_tok in nummods:
                 visited_ids.add(num_tok.token_id)
-                num_items.append(
-                    self._render_token(
-                        num_tok,
-                        {},
+                n_val = parse_english_cardinal(num_tok.concept_id.split("|", 1)[0])
+                comp_num = None
+                if n_val is not None and (
+                    target.syntax.numeral_base != "decimal"
+                    or self._resolve_lexeme(num_tok, {}, target) is None
+                ):
+                    sub_t = num_tok.features.get("NumType", "Card")
+                    comp_num = compose_numeral_value(
+                        n_val,
+                        target.syntax.numeral_base,
                         target,
-                        oov_mode,
-                        donor_state,
-                        declarative_oov_chain,
-                        oov_borrowings,
-                        oov_records=oov_records,
-                        oov_cache=oov_cache,
+                        subtype=sub_t if sub_t in {"Card", "Ord", "Dist", "Mult"} else "Card",  # type: ignore[arg-type]
                     )
-                )
+                if comp_num:
+                    for n_cid, n_ipa, n_gl in comp_num:
+                        n_surf = target.phonology.ipa_to_orthography(n_ipa)
+                        n_fmt = target.phonology.format_ipa(n_ipa)
+                        num_items.append(
+                            (
+                                n_surf,
+                                n_fmt,
+                                RenderedTokenEvent(
+                                    surface=n_surf,
+                                    ipa=n_fmt,
+                                    concept_id=n_cid,
+                                    pos="NUM",
+                                    root_label=n_gl,
+                                    feature_tags=[],
+                                ),
+                            )
+                        )
+                else:
+                    num_items.append(
+                        self._render_token(
+                            num_tok,
+                            {},
+                            target,
+                            oov_mode,
+                            donor_state,
+                            declarative_oov_chain,
+                            oov_borrowings,
+                            oov_records=oov_records,
+                            oov_cache=oov_cache,
+                        )
+                    )
 
             adj_items: list[tuple[str, str, RenderedTokenEvent]] = []
             for mod in mods:
@@ -959,8 +1222,10 @@ class ConlangGenerator:
                         rc_items.extend(realize_clause(rc_tok, is_main=False, rel_head=tok))
                 if target.syntax.rel_clause_order == "rel_n":
                     core_np = rc_items + core_np
-                else:
+                elif target.syntax.rel_clause_order == "n_rel":
                     core_np = core_np + rc_items
+                else:  # correlative: hoisted ahead of NP head / clause
+                    core_np = rc_items + core_np
 
             if prep_poss_items:
                 core_np = core_np + prep_poss_items
@@ -1036,26 +1301,135 @@ class ConlangGenerator:
                                 adp_concept_key = f"Role={role_cand}"
                                 break
                 if adp_lex is not None:
-                    a_surf = render_lexeme_surface(target, adp_lex, {}, adp_lex.ipa)
-                    r_lbl = prep_lemma.upper() if (prep_lemma and adp_concept_key != f"Role={sem_role}") else sem_role[:3].upper()
-                    a_item = (
-                        a_surf,
-                        "".join(adp_lex.ipa),
-                        RenderedTokenEvent(
-                            surface=a_surf,
-                            ipa="".join(adp_lex.ipa),
-                            concept_id=adp_concept_key,
-                            pos="ADP",
-                            root_label=r_lbl,
-                            feature_tags=[],
-                            is_analytic_marker=True,
-                        ),
+                    # Conjugated / inflected adposition with pronominal object (E2-5)
+                    adp_par = (
+                        target.get_paradigm("ADP", adp_lex.inflection_class)
+                        if (target.syntax.adposition_inflection and tok.pos == "PRON")
+                        else None
                     )
-                    if target.syntax.adposition_order == "preposition":
-                        core_np = [a_item] + core_np
+                    if adp_par is not None and adp_par.affixes:
+                        inf_adp_feats = {
+                            k: v for k, v in tok_feats.items() if k in {"Person", "Number", "Gender"}
+                        }
+                        a_ipa, a_tags = adp_par.inflect(adp_lex, inf_adp_feats)
+                        a_surf = render_lexeme_surface(target, adp_lex, inf_adp_feats, a_ipa)
+                        core_np = [
+                            (
+                                a_surf,
+                                target.phonology.format_ipa(a_ipa),
+                                RenderedTokenEvent(
+                                    surface=a_surf,
+                                    ipa=target.phonology.format_ipa(a_ipa),
+                                    concept_id=adp_concept_key,
+                                    pos="ADP",
+                                    root_label=sem_role[:3].upper(),
+                                    feature_tags=list(a_tags),
+                                    is_analytic_marker=True,
+                                ),
+                            )
+                        ]
                         used_preposition = True
+                    elif target.syntax.adposition_order == "circumposition" or f"Role={sem_role}:post" in target.syntax.analytic_markers:
+                        a_surf = render_lexeme_surface(target, adp_lex, {}, adp_lex.ipa)
+                        r_lbl = prep_lemma.upper() if (prep_lemma and adp_concept_key != f"Role={sem_role}") else sem_role[:3].upper()
+                        pre_item = (
+                            a_surf,
+                            "".join(adp_lex.ipa),
+                            RenderedTokenEvent(
+                                surface=a_surf,
+                                ipa="".join(adp_lex.ipa),
+                                concept_id=adp_concept_key,
+                                pos="ADP",
+                                root_label=r_lbl,
+                                feature_tags=[],
+                                is_analytic_marker=True,
+                            ),
+                        )
+                        post_ref = target.syntax.analytic_markers.get(f"Role={sem_role}:post")
+                        post_lex = target.find_lexeme_by_id_or_concept(post_ref, pos="ADP") if post_ref else None
+                        if post_lex is not None:
+                            p_surf = render_lexeme_surface(target, post_lex, {}, post_lex.ipa)
+                            post_item = (
+                                p_surf,
+                                "".join(post_lex.ipa),
+                                RenderedTokenEvent(
+                                    surface=p_surf,
+                                    ipa="".join(post_lex.ipa),
+                                    concept_id=f"Role={sem_role}:post",
+                                    pos="ADP",
+                                    root_label=f"{r_lbl}.POST",
+                                    feature_tags=[],
+                                    is_analytic_marker=True,
+                                ),
+                            )
+                            core_np = [pre_item] + core_np + [post_item]
+                        else:
+                            core_np = [pre_item] + core_np
+                        used_preposition = True
+                    elif target.syntax.adposition_order == "relational_noun":
+                        rn_ref = target.syntax.analytic_markers.get(f"Role={sem_role}:reln")
+                        rn_lex = target.find_lexeme_by_id_or_concept(rn_ref) if rn_ref else adp_lex
+                        if rn_lex is None:
+                            rn_lex = adp_lex
+                        rn_surf = render_lexeme_surface(target, rn_lex, {}, rn_lex.ipa)
+                        rn_item = (
+                            rn_surf,
+                            "".join(rn_lex.ipa),
+                            RenderedTokenEvent(
+                                surface=rn_surf,
+                                ipa="".join(rn_lex.ipa),
+                                concept_id=f"Role={sem_role}:reln",
+                                pos=rn_lex.pos,
+                                root_label=sem_role[:3].upper(),
+                                feature_tags=[],
+                                is_analytic_marker=True,
+                            ),
+                        )
+                        if target.syntax.genitive_order == "possessor_possessed":
+                            core_np = core_np + [rn_item]
+                        else:
+                            core_np = [rn_item] + core_np
                     else:
-                        core_np = core_np + [a_item]
+                        a_surf = render_lexeme_surface(target, adp_lex, {}, adp_lex.ipa)
+                        r_lbl = prep_lemma.upper() if (prep_lemma and adp_concept_key != f"Role={sem_role}") else sem_role[:3].upper()
+                        a_item = (
+                            a_surf,
+                            "".join(adp_lex.ipa),
+                            RenderedTokenEvent(
+                                surface=a_surf,
+                                ipa="".join(adp_lex.ipa),
+                                concept_id=adp_concept_key,
+                                pos="ADP",
+                                root_label=r_lbl,
+                                feature_tags=[],
+                                is_analytic_marker=True,
+                            ),
+                        )
+                        if target.syntax.adposition_order == "preposition":
+                            core_np = [a_item] + core_np
+                            used_preposition = True
+                        else:
+                            core_np = core_np + [a_item]
+
+            # Attach NP-scoped clitics (E2-4)
+            if core_np and target.syntax.clitics:
+                for cl in target.syntax.clitics:
+                    if cl.host_pos not in {"NP", "NOUN", "ANY"}:
+                        continue
+                    if not cl.ipa:
+                        continue
+                    if cl.features and not all(tok_feats.get(fk) == fv for fk, fv in cl.features.items()):
+                        continue
+                    cl_surf = target.phonology.ipa_to_orthography(cl.ipa)
+                    cl_gl = cl.gloss_label or "=".join(cl.features.values()).upper() or "CL"
+                    if cl.placement in {"proclitic", "phrase_edge_initial"}:
+                        core_np[0] = _attach_clitic_to_item(
+                            core_np[0], cl.ipa, cl_surf, cl_gl, before=True, join=cl.orthography_join
+                        )
+                    elif cl.placement in {"enclitic", "phrase_edge_final"}:
+                        core_np[-1] = _attach_clitic_to_item(
+                            core_np[-1], cl.ipa, cl_surf, cl_gl, before=False, join=cl.orthography_join
+                        )
 
             return core_np, used_preposition
 
@@ -1063,13 +1437,13 @@ class ConlangGenerator:
             items, _ = realize_np_parts(tok, role_case, sem_role)
             return items
 
-        # Determine core case labels under nom_acc vs erg_abs
-        if target.syntax.alignment == "erg_abs":
-            subj_case = "Erg" if is_transitive else "Abs"
-            obj_case = "Abs"
-        else:
-            subj_case = "Nom"
-            obj_case = "Acc"
+        # Determine core case labels across all 6 alignments + Silverstein DOM/DSM (E2-5, E2-6)
+        obj_lex = self._resolve_lexeme(obj, dict(obj.features), target) if obj is not None else None
+        subj_case, obj_case, main_voice_ov = _resolve_clause_cases(
+            root, subj, obj, subj_lex, obj_lex, is_main=True, c_vf=verb_features
+        )
+        if main_voice_ov is not None:
+            verb_features["Voice"] = main_voice_ov
 
         # Recursive clause realiser supporting main, ccomp/xcomp, advcl, acl:relcl, conj/cc (E1-6)
         def _need_resumptive(rel_role: str) -> bool:
@@ -1217,12 +1591,14 @@ class ConlangGenerator:
                 c_subj_case, c_obj_case = subj_case, obj_case
                 c_subj_phrase, c_obj_phrase = main_parts[0], main_parts[1]
             else:
-                if target.syntax.alignment == "erg_abs":
-                    c_subj_case = "Erg" if c_obj is not None else "Abs"
-                    c_obj_case = "Abs"
-                else:
-                    c_subj_case = "Nom"
-                    c_obj_case = "Acc"
+                c_obj_lex = (
+                    self._resolve_lexeme(c_obj, dict(c_obj.features), target) if c_obj is not None else None
+                )
+                c_subj_case, c_obj_case, c_voice_ov = _resolve_clause_cases(
+                    c_root, c_subj, c_obj, c_subj_lex, c_obj_lex, is_main=is_main, c_vf=c_vf
+                )
+                if c_voice_ov is not None:
+                    c_vf["Voice"] = c_voice_ov
 
                 # Handle relativiser / resumptive cutoff (Keenan-Comrie) inside acl:relcl
                 rel_gap_role = "subject"
@@ -1339,7 +1715,8 @@ class ConlangGenerator:
 
             eff_obj = (c_obj_phrase + ccomp_items) if (c_obj_phrase or ccomp_items) else c_comp_phrases
 
-            # Polar question inversion strategy (E1-6)
+            # Polar question inversion strategy (E1-6) + Tier 2 word orders (E2-6)
+            order_s = target.syntax.clause_order
             if (
                 is_main
                 and ir.question_type == "polar"
@@ -1348,17 +1725,59 @@ class ConlangGenerator:
                 local_items: list[tuple[str, str, RenderedTokenEvent]] = (
                     c_verb_phrase + c_subj_phrase + eff_obj
                 )
+                rest_obls = c_obl_phrases
+                rest_advs = c_adv_items
+            elif order_s == "V2":
+                if is_main:
+                    if c_adv_items:
+                        fronted = c_adv_items[:1]
+                        rest_advs = c_adv_items[1:]
+                        rest_obls = c_obl_phrases
+                        rest_args = c_subj_phrase + eff_obj
+                    elif c_subj_phrase:
+                        fronted = c_subj_phrase
+                        rest_advs = c_adv_items
+                        rest_obls = c_obl_phrases
+                        rest_args = eff_obj
+                    else:
+                        fronted = eff_obj
+                        rest_advs = c_adv_items
+                        rest_obls = c_obl_phrases
+                        rest_args = []
+                    v_fin = c_verb_phrase[:1]
+                    v_nonfin = c_verb_phrase[1:]
+                    local_items = fronted + v_fin + rest_args + rest_obls + rest_advs + v_nonfin
+                    rest_obls = []
+                    rest_advs = []
+                else:
+                    local_items = c_subj_phrase + eff_obj + c_verb_phrase
+                    rest_obls = c_obl_phrases
+                    rest_advs = c_adv_items
+            elif order_s == "topic_focus_verb":
+                local_items = c_subj_phrase + eff_obj + c_verb_phrase + c_obl_phrases + c_adv_items
+                rest_obls = []
+                rest_advs = []
+            elif order_s == "s_aux_o_v_x":
+                if len(c_verb_phrase) >= 2:
+                    aux_part = c_verb_phrase[:1]
+                    main_v_part = c_verb_phrase[1:]
+                    local_items = c_subj_phrase + aux_part + eff_obj + main_v_part + c_obl_phrases + c_adv_items
+                else:
+                    local_items = c_subj_phrase + eff_obj + c_verb_phrase + c_obl_phrases + c_adv_items
+                rest_obls = []
+                rest_advs = []
             else:
-                order_s = target.syntax.clause_order
                 cmap = {"S": c_subj_phrase, "O": eff_obj, "V": c_verb_phrase}
                 local_items = []
                 for ch in order_s:
                     local_items.extend(cmap.get(ch, []))
+                rest_obls = c_obl_phrases
+                rest_advs = c_adv_items
 
             if (c_obj_phrase or ccomp_items) and c_comp_phrases:
                 local_items.extend(c_comp_phrases)
-            local_items.extend(c_obl_phrases)
-            local_items.extend(c_adv_items)
+            local_items.extend(rest_obls)
+            local_items.extend(rest_advs)
 
             # Subordinate adverbial clauses (advcl)
             for avcl in c_advcls:
@@ -1431,6 +1850,44 @@ class ConlangGenerator:
             if mark_items:
                 local_items = mark_items + local_items
 
+            # Attach clause-scoped & Wackernagel 2P clitics (E2-4)
+            if local_items and target.syntax.clitics:
+                for cl in target.syntax.clitics:
+                    if cl.host_pos not in {"CLAUSE", "VERB"}:
+                        continue
+                    if not cl.ipa:
+                        continue
+                    if cl.features and not all(c_vf.get(fk) == fv for fk, fv in cl.features.items()):
+                        continue
+                    cl_surf = target.phonology.ipa_to_orthography(cl.ipa)
+                    cl_gl = cl.gloss_label or "=".join(cl.features.values()).upper() or "CL"
+                    if cl.placement == "wackernagel_2p":
+                        local_items[0] = _attach_clitic_to_item(
+                            local_items[0], cl.ipa, cl_surf, cl_gl, before=False, join=cl.orthography_join
+                        )
+                    elif cl.placement == "phrase_edge_initial":
+                        local_items[0] = _attach_clitic_to_item(
+                            local_items[0], cl.ipa, cl_surf, cl_gl, before=True, join=cl.orthography_join
+                        )
+                    elif cl.placement == "phrase_edge_final":
+                        local_items[-1] = _attach_clitic_to_item(
+                            local_items[-1], cl.ipa, cl_surf, cl_gl, before=False, join=cl.orthography_join
+                        )
+                    elif cl.placement in {"proclitic", "enclitic", "mesoclitic"} and c_verb_phrase:
+                        v_id = id(c_verb_phrase[0])
+                        for li_idx, li_item in enumerate(local_items):
+                            if id(li_item) == v_id:
+                                local_items[li_idx] = _attach_clitic_to_item(
+                                    li_item,
+                                    cl.ipa,
+                                    cl_surf,
+                                    cl_gl,
+                                    before=(cl.placement == "proclitic"),
+                                    join=cl.orthography_join,
+                                    mesoclitic=(cl.placement == "mesoclitic"),
+                                )
+                                break
+
             # Coordinated clauses (conj + cc) using Coord=Clause or cc token (E1-6)
             if c_conjs:
                 cc_cl_items: list[tuple[str, str, RenderedTokenEvent]] = []
@@ -1495,11 +1952,40 @@ class ConlangGenerator:
             else:
                 subj_phrase = realize_np(subj, subj_case)
 
-        if obj is not None and absorb_refl_obj:
+        # Ditransitive secundative/neutral alignment override (E2-6)
+        has_iobj = any(t.head_id == root.token_id and t.dep_rel == "iobj" for t in ir.tokens)
+        sec_theme_case = obj_case
+        if has_iobj and obj is not None:
+            if target.syntax.ditransitive_alignment == "secundative":
+                sec_theme_case = _pick_first_attested_case(obj.pos, ("Ins", "Abl", "Obl", obj_case))
+            elif target.syntax.ditransitive_alignment == "neutral":
+                sec_theme_case = obj_case
+
+        # Bounded Noun Incorporation (E2-4)
+        incorporated_obj: tuple[list[str], str] | None = None
+        if (
+            obj is not None
+            and not absorb_refl_obj
+            and target.syntax.noun_incorporation != "none"
+            and obj.pos == "NOUN"
+            and (
+                target.syntax.noun_incorporation == "obligatory_generic"
+                or obj.features.get("Definiteness") in {None, "Ind", "Bare"}
+            )
+            and not any(c.dep_rel in {"acl:relcl", "nmod:poss"} for c in ir.children_of(obj.token_id))
+            and obj_lex is not None
+        ):
+            o_par = target.get_paradigm(obj_lex.pos, obj_lex.inflection_class)
+            o_stem = o_par.extract_stem(obj_lex) if o_par is not None else list(obj_lex.ipa)
+            if o_stem:
+                incorporated_obj = (o_stem, obj.concept_id.split("|", 1)[0])
+                visited_ids.add(obj.token_id)
+
+        if obj is not None and (absorb_refl_obj or incorporated_obj is not None):
             visited_ids.add(obj.token_id)
             obj_phrase: list[tuple[str, str, RenderedTokenEvent]] = []
         else:
-            obj_phrase = realize_np(obj, obj_case) if obj is not None else []
+            obj_phrase = realize_np(obj, sec_theme_case) if obj is not None else []
 
         # Predicate complements (copular acomp/attr/oprd) with subject agreement (C1-5, E1-5)
         subj_agree_feats: dict[str, str] = {}
@@ -1518,7 +2004,7 @@ class ConlangGenerator:
                     c_feats = {**subj_agree_feats, "Case": subj_case} if t.pos == "ADJ" else {}
                     comp_phrases.extend(realize_mod_with_degree(t, c_feats))
 
-        # Obliques, vocatives & iobjs
+        # Obliques, vocatives & iobjs (honouring preposition-aware spatial/peripheral cases & ditransitive alignment)
         obl_phrases: list[tuple[str, str, RenderedTokenEvent]] = []
         for t in ir.tokens:
             if t.head_id == root.token_id and t.dep_rel in {"iobj", "obl", "vocative"}:
@@ -1526,7 +2012,10 @@ class ConlangGenerator:
                     role = "Vocative"
                 else:
                     role = t.semantic_role or ("Recipient" if t.dep_rel == "iobj" else "Location")
-                c_name = _pick_case_for_role(role, t.pos)
+                if t.dep_rel == "iobj" and obj is not None and target.syntax.ditransitive_alignment in {"secundative", "neutral"}:
+                    c_name = obj_case
+                else:
+                    c_name = _pick_case_for_role(role, t.pos, prep_lemma=t.features.get("Prep"))
                 obl_phrases.extend(realize_np(t, c_name, role))
 
         adv_items: list[tuple[str, str, RenderedTokenEvent]] = []
@@ -1550,8 +2039,42 @@ class ConlangGenerator:
             verb_features["Mood"] = "Cond"
             modal_auxs = [ma for ma in modal_auxs if ma.concept_id != "would|AUX"]
 
+        # Negative concord evaluation (E2-6)
+        neg_indef_toks = [
+            t for t in ir.tokens if t.concept_id.split("|", 1)[0].lower() in _NEGATIVE_INDEFINITES
+        ]
+        if neg_indef_toks and target.syntax.negation_concord in {"strict", "non_strict"}:
+            if target.syntax.negation_concord == "strict":
+                verb_features["Polarity"] = "Neg"
+            else:
+                # Non-strict: keep Neg when negative indefinite is post-verbal, suppress when pre-verbal
+                if any(t.token_id > root.token_id for t in neg_indef_toks):
+                    verb_features["Polarity"] = "Neg"
+                else:
+                    verb_features.pop("Polarity", None)
+
+        # Split copula selection (ser/estar, is/tá — E2-6)
+        eff_root = root
+        if root.concept_id == "be|VERB" and target.syntax.copula_strategy == "split_stage_individual":
+            has_loc_obl = any(
+                t.head_id == root.token_id and t.dep_rel == "obl" and (t.semantic_role == "Location" or t.features.get("Prep") in {"in", "at", "on"})
+                for t in ir.tokens
+            )
+            has_stage_adj = any(
+                t.head_id == root.token_id
+                and t.dep_rel in {"acomp", "attr"}
+                and t.concept_id.split("|", 1)[0].lower() in _STAGE_LEVEL_ADJECTIVES
+                for t in ir.tokens
+            )
+            cop_key = "Copula=Stage" if (has_loc_obl or has_stage_adj or verb_features.get("Aspect") == "Prog") else "Copula=Individual"
+            cop_ref = target.syntax.analytic_markers.get(cop_key)
+            if cop_ref:
+                cop_lex = target.find_lexeme_by_id_or_concept(cop_ref)
+                if cop_lex is not None:
+                    eff_root = root.model_copy(update={"forced_lexeme_id": cop_lex.lexeme_id})
+
         verb_phrase: list[tuple[str, str, RenderedTokenEvent]] = self._render_verb_cluster(
-            root,
+            eff_root,
             verb_features,
             target,
             oov_mode,
@@ -1561,6 +2084,7 @@ class ConlangGenerator:
             oov_records=oov_records,
             oov_cache=oov_cache,
             modal_auxs=modal_auxs,
+            incorporated_obj=incorporated_obj,
         )
 
         # Order main clause (and recursively embedded/coordinated clauses)
@@ -1682,8 +2206,53 @@ class ConlangGenerator:
         oov_records: list[OOVBorrowingRecord] | None = None,
         oov_cache: dict[str, Lexeme] | None = None,
         modal_auxs: list[TokenIR] | None = None,
+        incorporated_obj: tuple[list[str], str] | None = None,
     ) -> list[tuple[str, str, RenderedTokenEvent]]:
         cluster: list[tuple[str, str, RenderedTokenEvent]] = []
+
+        # Zero copula omission (E2-6)
+        if root.concept_id == "be|VERB" and target.syntax.copula_strategy in {"zero_present", "zero_all"}:
+            omit = target.syntax.copula_strategy == "zero_all" or (
+                verb_features.get("Tense", "Pres") == "Pres"
+                and verb_features.get("Polarity") != "Neg"
+                and verb_features.get("Mood", "Ind") in {None, "Ind"}
+            )
+            if omit:
+                return []
+
+        # Negative auxiliary strategy (Finnish-style inflected neg verb + bare connegative main verb)
+        neg_aux_item: tuple[str, str, RenderedTokenEvent] | None = None
+        if (
+            verb_features.get("Polarity") == "Neg"
+            and target.syntax.negation_strategy == "negative_auxiliary"
+            and not self._paradigm_has_feature(target, "VERB", "Polarity", "Neg")
+        ):
+            neg_ref = target.syntax.analytic_markers.get("Polarity=Neg", "not|PART")
+            neg_lex = target.find_lexeme_by_id_or_concept(neg_ref)
+            if neg_lex is not None:
+                neg_par = target.get_paradigm(neg_lex.pos, neg_lex.inflection_class)
+                n_agr = {
+                    k: verb_features[k] for k in ("Person", "Number", "Tense") if k in verb_features
+                }
+                if neg_par is not None and neg_par.affixes:
+                    n_ipa, n_tags = neg_par.inflect(neg_lex, n_agr)
+                else:
+                    n_ipa, n_tags = list(neg_lex.ipa), []
+                n_surf = render_lexeme_surface(target, neg_lex, n_agr, n_ipa)
+                neg_aux_item = (
+                    n_surf,
+                    target.phonology.format_ipa(n_ipa),
+                    RenderedTokenEvent(
+                        surface=n_surf,
+                        ipa=target.phonology.format_ipa(n_ipa),
+                        concept_id="Polarity=Neg",
+                        pos=neg_lex.pos,
+                        root_label="NEG",
+                        feature_tags=list(n_tags),
+                        is_analytic_marker=True,
+                    ),
+                )
+                verb_features = {k: v for k, v in verb_features.items() if k not in {"Person", "Number", "Polarity"}}
 
         # Check calque_phrase override (e.g. understand -> stand + under)
         ov = target.overrides.get(root.concept_id)
@@ -1830,6 +2399,7 @@ class ConlangGenerator:
                         oov_borrowings,
                         oov_records=oov_records,
                         oov_cache=oov_cache,
+                        incorporated_obj=incorporated_obj,
                     )
                 ]
 
@@ -1875,12 +2445,14 @@ class ConlangGenerator:
                 else:
                     cluster = cluster + extra_particles
 
-        # Negation particle if Polarity=Neg
-        if verb_features.get("Polarity") == "Neg" and not self._paradigm_has_feature(
+        # Negation particle if Polarity=Neg (including bipartite Jespersen ne...pas & negative auxiliary)
+        if neg_aux_item is not None:
+            cluster.insert(0, neg_aux_item)
+        elif verb_features.get("Polarity") == "Neg" and not self._paradigm_has_feature(
             target, "VERB", "Polarity", "Neg"
         ):
-            neg_ref = target.syntax.analytic_markers.get("Polarity=Neg", "not|PART")
-            neg_lex = target.find_lexeme_by_id_or_concept(neg_ref, pos="PART")
+            neg_ref = target.syntax.analytic_markers.get("Polarity=Neg:pre") or target.syntax.analytic_markers.get("Polarity=Neg", "not|PART")
+            neg_lex = target.find_lexeme_by_id_or_concept(neg_ref, pos="PART") or target.find_lexeme_by_id_or_concept(neg_ref)
             if neg_lex is None:
                 cands = target.find_lexemes_by_concept("not|PART")
                 neg_lex = cands[0] if cands else None
@@ -1893,13 +2465,34 @@ class ConlangGenerator:
                         surface=n_surf,
                         ipa="".join(neg_lex.ipa),
                         concept_id=neg_ref,
-                        pos="PART",
+                        pos=neg_lex.pos,
                         root_label="NEG",
                         feature_tags=[],
                         is_analytic_marker=True,
                     ),
                 )
-                if target.syntax.negation_strategy == "post_verbal_particle":
+                if target.syntax.negation_strategy == "bipartite":
+                    cluster.insert(0, neg_item)
+                    post_ref = target.syntax.analytic_markers.get("Polarity=Neg:post")
+                    post_lex = target.find_lexeme_by_id_or_concept(post_ref) if post_ref else neg_lex
+                    if post_lex is not None:
+                        p_surf = render_lexeme_surface(target, post_lex, {}, post_lex.ipa)
+                        cluster.append(
+                            (
+                                p_surf,
+                                "".join(post_lex.ipa),
+                                RenderedTokenEvent(
+                                    surface=p_surf,
+                                    ipa="".join(post_lex.ipa),
+                                    concept_id="Polarity=Neg:post",
+                                    pos=post_lex.pos,
+                                    root_label="NEG",
+                                    feature_tags=[],
+                                    is_analytic_marker=True,
+                                ),
+                            )
+                        )
+                elif target.syntax.negation_strategy == "post_verbal_particle":
                     cluster.append(neg_item)
                 else:
                     cluster.insert(0, neg_item)
@@ -2031,6 +2624,7 @@ class ConlangGenerator:
         oov_borrowings: list[str],
         oov_records: list[OOVBorrowingRecord] | None = None,
         oov_cache: dict[str, Lexeme] | None = None,
+        incorporated_obj: tuple[list[str], str] | None = None,
     ) -> tuple[str, str, RenderedTokenEvent]:
         lex: Lexeme | None = None
         if tok.pos == "PROPN":
@@ -2447,6 +3041,10 @@ class ConlangGenerator:
         prefix_len = 0
         if paradigm is not None:
             prefs, stem_base, sufs, feat_tags = paradigm.inflect_parts(lex, features)
+            if incorporated_obj is not None:
+                inc_ipa, inc_label = incorporated_obj
+                stem_base = list(inc_ipa) + list(stem_base)
+                feat_tags = [inc_label.upper()] + list(feat_tags)
             inf_ipa = prefs + stem_base + sufs
             if prefs:
                 prefix_len = len(target.phonology.ipa_to_orthography(prefs))
@@ -2456,6 +3054,10 @@ class ConlangGenerator:
                 inf_ipa, feat_tags, _ = irreg
             else:
                 inf_ipa, feat_tags = list(lex.ipa), []
+            if incorporated_obj is not None:
+                inc_ipa, inc_label = incorporated_obj
+                inf_ipa = list(inc_ipa) + list(inf_ipa)
+                feat_tags = [inc_label.upper()] + list(feat_tags)
 
         if target.phonology.prosody.tone_sandhi_rules:
             inf_ipa = apply_tone_sandhi(

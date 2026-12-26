@@ -1555,7 +1555,9 @@ class WordGenConfig(BaseModel):
     min_syllables: int = 1
     max_syllables: int = 3
     phoneme_weights: dict[str, float] = Field(default_factory=dict)
-    morph_type: Literal["isolating", "agglutinative", "fusional"] = "agglutinative"
+    morph_type: Literal[
+        "isolating", "agglutinative", "fusional", "polysynthetic", "templatic"
+    ] = "agglutinative"
     compound_synthesis: Literal["auto", "suggest_only", "off"] = "auto"
     sound_symbolism: bool = True
     kinship_universals: bool = True

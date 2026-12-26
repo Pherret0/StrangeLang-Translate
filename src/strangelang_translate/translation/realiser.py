@@ -99,6 +99,35 @@ _ROLE_PREP: dict[str, str] = {
     "Possessor": "of",
     "Partitive": "of",
     "Essive": "as",
+    "Terminative": "until",
+    "Abessive": "without",
+    "Proprietive": "with",
+    "Translative": "into",
+    "Equative": "like",
+    "Causal": "because of",
+    "Purposive": "for",
+    "Malefactive": "against",
+}
+
+_CASE_PREP: dict[str, str] = {
+    "Ine": "in",
+    "Ill": "into",
+    "Ela": "out of",
+    "Sup": "on",
+    "Subl": "onto",
+    "Del": "off",
+    "Ade": "at",
+    "Appr": "near",
+    "Term": "until",
+    "Ori": "toward",
+    "Abe": "without",
+    "Prop": "with",
+    "Trans": "into",
+    "Equ": "as",
+    "Sim": "like",
+    "Caus": "because of",
+    "Purp": "for",
+    "Mal": "against",
 }
 
 _REFLEXIVE_BY_PERS_NUM: dict[tuple[str, str], str] = {
@@ -304,7 +333,11 @@ class EnglishRealiser:
             if obl.dep_rel == "vocative" or obl.semantic_role == "Vocative" or obl.features.get("Case") == "Voc":
                 words.extend(self._realise_np(ir, obl, is_subject=False, source_state=source_state))
             else:
-                prep = obl.features.get("Prep") or _ROLE_PREP.get(obl.semantic_role or "", "in")
+                prep = (
+                    obl.features.get("Prep", "").replace("_", " ")
+                    or _CASE_PREP.get(obl.features.get("Case", ""), "")
+                    or _ROLE_PREP.get(obl.semantic_role or "", "in")
+                )
                 words.append(prep)
                 words.extend(self._realise_np(ir, obl, is_subject=False, source_state=source_state))
         if obj is None and c_root.features.get("Voice") == "Refl":
@@ -415,6 +448,12 @@ class EnglishRealiser:
             np_core = ["three"] + adj_words + comp_words + [noun_word]
         elif tok.pos == "NOUN" and num == "Paucal":
             np_core = ["few"] + adj_words + comp_words + [noun_word]
+        elif tok.pos == "NOUN" and num == "Distr":
+            np_core = ["each"] + adj_words + comp_words + [noun_word]
+        elif tok.pos == "NOUN" and num == "Assoc":
+            np_core = adj_words + comp_words + [noun_word, "and", "company"]
+        elif tok.pos == "NOUN" and num in {"Coll", "Singv"}:
+            np_core = adj_words + comp_words + [noun_word]
         else:
             np_core = adj_words + comp_words + [noun_word]
         pron_poss_words: list[str] = []

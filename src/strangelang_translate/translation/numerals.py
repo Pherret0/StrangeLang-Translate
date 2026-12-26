@@ -1,0 +1,123 @@
+"""Non-decimal numeral decomposition and composition (E2-5)."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from strangelang_translate.models.state import LanguageState
+
+_NUM_WORDS: dict[str, int] = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+    "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
+    "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70,
+    "eighty": 80, "ninety": 90, "hundred": 100,
+}
+
+_INT_TO_CONCEPT: dict[int, str] = {v: f"{k}|NUM" for k, v in _NUM_WORDS.items()}
+
+
+def parse_english_cardinal(lemma: str) -> int | None:
+    """Parse an English numeral word or digit string into an integer."""
+    clean = lemma.strip().lower().replace("_", " ")
+    if not clean:
+        return None
+    if clean.isdigit():
+        return int(clean)
+    if clean in _NUM_WORDS:
+        return _NUM_WORDS[clean]
+    if "-" in clean:
+        parts = [p.strip() for p in clean.split("-") if p.strip()]
+        if len(parts) == 2 and parts[0] in _NUM_WORDS and parts[1] in _NUM_WORDS:
+            return _NUM_WORDS[parts[0]] + _NUM_WORDS[parts[1]]
+    return None
+
+
+def _lookup_num_lexeme(state: LanguageState, n: int) -> tuple[str, list[str], str] | None:
+    cid = _INT_TO_CONCEPT.get(n)
+    if cid:
+        cands = state.find_lexemes_by_concept(cid, pos="NUM") or state.find_lexemes_by_concept(cid)
+        if cands:
+            return cid, list(cands[0].ipa), cid.split("|", 1)[0].upper()
+    digit_cid = f"{n}|NUM"
+    cands = state.find_lexemes_by_concept(digit_cid)
+    if cands:
+        return digit_cid, list(cands[0].ipa), str(n)
+    return None
+
+
+def _decompose_base(n: int, base: int) -> list[int]:
+    """Return additive/multiplicative unit sequence representing *n* in *base*."""
+    if n <= 0:
+        return [0]
+    if n <= base:
+        return [n]
+    q, r = divmod(n, base)
+    seq: list[int] = []
+    if q > 1:
+        seq.extend(_decompose_base(q, base))
+    seq.append(base)
+    if r > 0:
+        seq.extend(_decompose_base(r, base))
+    return seq
+
+
+def compose_numeral_value(
+    n: int,
+    base: str,
+    state: LanguageState,
+    subtype: Literal["Card", "Ord", "Dist", "Mult"] = "Card",
+) -> list[tuple[str, list[str], str]] | None:
+    """Compose integer *n* under *base* using target numeral lexemes."""
+    if base == "restricted_1_2_many":
+        if n >= 3:
+            many_cands = state.find_lexemes_by_concept("many|ADJ") or state.find_lexemes_by_concept("many|DET")
+            if many_cands:
+                return [("many|ADJ", list(many_cands[0].ipa), "MANY")]
+            return None
+        hit = _lookup_num_lexeme(state, n)
+        return [hit] if hit else None
+
+    radix_map = {
+        "decimal": 10,
+        "vigesimal": 20,
+        "quinary": 5,
+        "quinary_vigesimal": 20,
+        "duodecimal": 12,
+        "senary": 6,
+    }
+    radix = radix_map.get(base, 10)
+
+    if base == "quinary_vigesimal":
+        q20, r20 = divmod(n, 20)
+        parts_n: list[int] = []
+        if q20 > 0:
+            if q20 > 1:
+                parts_n.extend(_decompose_base(q20, 5))
+            parts_n.append(20)
+        if r20 > 0:
+            parts_n.extend(_decompose_base(r20, 5))
+        if not parts_n:
+            parts_n = [0]
+    else:
+        parts_n = _decompose_base(n, radix)
+
+    resolved: list[tuple[str, list[str], str]] = []
+    for unit in parts_n:
+        item = _lookup_num_lexeme(state, unit)
+        if item is None:
+            return None
+        resolved.append(item)
+
+    if subtype != "Card" and resolved:
+        last_cid, last_ipa, last_gloss = resolved[-1]
+        num_par = state.get_paradigm("NUM", "default")
+        if num_par is not None:
+            from strangelang_translate.models.lexicon import Lexeme
+
+            tmp_lx = Lexeme(lexeme_id="_tmp_num", ipa=last_ipa, pos="NUM", concepts=[last_cid])
+            inf_ipa, g_tags = num_par.inflect(tmp_lx, {"NumType": subtype})
+            if inf_ipa:
+                resolved[-1] = (last_cid, inf_ipa, ".".join([last_gloss, *g_tags]))
+    return resolved

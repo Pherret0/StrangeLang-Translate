@@ -269,6 +269,8 @@ _COMPOUND_PROPENSITY: dict[str, float] = {
     "isolating": 0.75,
     "agglutinative": 0.65,
     "fusional": 0.40,
+    "polysynthetic": 0.70,
+    "templatic": 0.25,
 }
 
 
@@ -857,6 +859,9 @@ def synthesise_word_phones(
         redup = bool(profile.get("redup", False))
         if "syl" in profile and pos not in _FUNCTION_POS:
             n_syl = max(wg.min_syllables, min(wg.max_syllables, int(profile["syl"])))
+    if pos == "IDEO":
+        redup = True
+        n_syl = 2
 
     # Select vowel harmony tier if active
     harm_vowels = list(vowels)

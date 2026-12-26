@@ -439,7 +439,7 @@ class AsymmetryDetector:
                     for p in target.paradigms.values()
                     if p.pos == "NOUN"
                     for a in p.affixes
-                    if a.features.get("Number") in {"Dual", "Trial", "Paucal"}
+                    if a.features.get("Number") in {"Dual", "Trial", "Paucal", "Coll", "Singv", "Assoc", "Distr"}
                 }
                 if noun_nums:
                     has_num_child = any(c.dep_rel == "nummod" for c in ir.children_of(tok.token_id))
@@ -455,7 +455,15 @@ class AsymmetryDetector:
                                     feature_patch={"Number": "Plur"},
                                 )
                             ]
-                            for nv, lbl in (("Dual", "Dual (2)"), ("Trial", "Trial (3)"), ("Paucal", "Paucal (a few)")):
+                            for nv, lbl in (
+                                ("Dual", "Dual (2)"),
+                                ("Trial", "Trial (3)"),
+                                ("Paucal", "Paucal (a few)"),
+                                ("Coll", "Collective"),
+                                ("Singv", "Singulative"),
+                                ("Assoc", "Associative plural"),
+                                ("Distr", "Distributive plural"),
+                            ):
                                 if nv in noun_nums:
                                     n_opts.append(
                                         AmbiguityOption(
@@ -480,6 +488,54 @@ class AsymmetryDetector:
                                     category="number_precision",
                                 )
                             )
+            # 3-way+ demonstratives on 'that|DET' (E2-5)
+            if (
+                tok.concept_id == "that|DET"
+                and target.syntax.demonstrative_system in {"three_way", "three_way_visibility"}
+                and "Deixis" not in tok.features
+            ):
+                pid = f"tok_{tok.token_id}:silent:Deixis"
+                if pid not in tags:
+                    d_opts = [
+                        AmbiguityOption(
+                            option_id="Deixis=Dist",
+                            label="Distal (away from speaker & listener)",
+                            detail="Default unmarked distal demonstrative.",
+                            confidence=0.7,
+                            feature_patch={"Deixis": "Dist"},
+                        ),
+                        AmbiguityOption(
+                            option_id="Deixis=Med",
+                            label="Medial (near listener)",
+                            detail="Listener-proximal demonstrative.",
+                            confidence=0.2,
+                            feature_patch={"Deixis": "Med"},
+                        ),
+                    ]
+                    if target.syntax.demonstrative_system == "three_way_visibility":
+                        d_opts.append(
+                            AmbiguityOption(
+                                option_id="Deixis=Invis",
+                                label="Invisible / Out of sight",
+                                detail="Referent not currently visible.",
+                                confidence=0.1,
+                                feature_patch={"Deixis": "Invis"},
+                            )
+                        )
+                    prompts.append(
+                        AmbiguityPrompt(
+                            prompt_id=pid,
+                            kind="information_asymmetry",
+                            token_index=tok.token_id,
+                            source_span=tok.source_span or "that",
+                            context_sentence=ir.raw_text,
+                            question=f"'{target.metadata.name}' distinguishes multiple distal demonstratives for '{tok.source_span or 'that'}'.",
+                            options=d_opts,
+                            recommended_option_id="Deixis=Dist",
+                            severity="silent_default",
+                            category="deixis",
+                        )
+                    )
         return prompts
 
     @staticmethod

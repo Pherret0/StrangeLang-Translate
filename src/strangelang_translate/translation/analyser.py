@@ -48,6 +48,7 @@ class ReverseIndex(BaseModel):
 
     surface_map: dict[str, list[CandidateReading]] = Field(default_factory=dict)
     stem_map: dict[str, list[StemReading]] = Field(default_factory=dict)
+    root_map: dict[str, list[StemReading]] = Field(default_factory=dict)
     suffix_table: list[tuple[str, UniversalPOS, dict[str, str]]] = Field(default_factory=list)
     prefix_table: list[tuple[str, UniversalPOS, dict[str, str]]] = Field(default_factory=list)
     infix_table: list[tuple[str, UniversalPOS, dict[str, str]]] = Field(default_factory=list)
@@ -57,9 +58,11 @@ class ReverseIndex(BaseModel):
         surface_map: dict[str, list[CandidateReading]] = {}
         seen_surface_keys: dict[str, set[tuple[str, str, tuple[tuple[str, str], ...]]]] = {}
         stem_map: dict[str, list[StemReading]] = {}
+        root_map: dict[str, list[StemReading]] = {}
         marker_by_lex_id = {v: k for k, v in state.syntax.analytic_markers.items()}
         unicase = state.phonology.capitalisation == "none"
         n_lex = max(1, len(state.lexicon))
+        from strangelang_translate.models.morphosyntax import extract_consonantal_root
 
         def _norm_key(text: str) -> str:
             norm = unicodedata.normalize("NFC", text)
@@ -129,6 +132,22 @@ class ReverseIndex(BaseModel):
                                 frequency=lex.frequency,
                             )
                         )
+                if any(a.position == "template" for a in paradigm.affixes):
+                    c_root = extract_consonantal_root(stem_ipa)
+                    if c_root:
+                        root_key = _norm_key("".join(c_root))
+                        r_bucket = root_map.setdefault(root_key, [])
+                        for cid in valid_concepts:
+                            r_bucket.append(
+                                StemReading(
+                                    lexeme_id=lex.lexeme_id,
+                                    concept_id=cid,
+                                    pos=lex.pos,
+                                    inflection_class=lex.inflection_class,
+                                    inherent_features=dict(lex.inherent_features),
+                                    frequency=lex.frequency,
+                                )
+                            )
 
             # Always index bare citation form + irregulars + sparse materialised overrides
             base_surf = _norm_key(
@@ -199,6 +218,7 @@ class ReverseIndex(BaseModel):
         return cls(
             surface_map=surface_map,
             stem_map=stem_map,
+            root_map=root_map,
             suffix_table=suffix_table,
             prefix_table=prefix_table,
             infix_table=infix_table,
@@ -384,6 +404,77 @@ class ReverseIndex(BaseModel):
 
             _peel_pref(0, surface_norm, {})
 
+            # Suprafix reverse lookup (tone/stress-stripped stem match — E2-4)
+            sup_rules = [a for a in par.affixes if a.position == "suprafix"]
+            if sup_rules and not results:
+                from strangelang_translate.models.phonology import get_feature_engine
+
+                eng_s = get_feature_engine()
+                base_surf = unicodedata.normalize(
+                    "NFC",
+                    "".join(
+                        ch
+                        for ch in unicodedata.normalize("NFD", surface_norm)
+                        if unicodedata.combining(ch) == 0 and ch not in {"\u02c8", "\u02cc"}
+                    ),
+                )
+                for sr in self.stem_map.get(base_surf, []):
+                    if sr.pos != par.pos or sr.inflection_class != par.inflection_class:
+                        continue
+                    lx = source.lexicon.get(sr.lexeme_id)
+                    if lx is None:
+                        continue
+                    for s_aff in sup_rules:
+                        merged_f = {**sr.inherent_features, **s_aff.features}
+                        inf_ipa, _ = par.inflect(lx, merged_f)
+                        acc = resolve_cell_accent(lx, merged_f, par, source.phonology.prosody)
+                        if _norm(render_lexeme_surface(source, lx, merged_f, inf_ipa, accent=acc)) == surface_norm:
+                            sig = (sr.lexeme_id, sr.concept_id, tuple(sorted(merged_f.items())))
+                            if sig not in seen:
+                                seen.add(sig)
+                                results.append(
+                                    CandidateReading(
+                                        lexeme_id=sr.lexeme_id,
+                                        concept_id=sr.concept_id,
+                                        pos=sr.pos,
+                                        features=merged_f,
+                                        frequency=sr.frequency,
+                                    )
+                                )
+                _ = eng_s
+
+            # Templatic root-and-pattern reverse lookup via consonantal skeleton (E2-4)
+            tmp_rules = [a for a in par.affixes if a.position == "template" and a.template_pattern]
+            if tmp_rules and self.root_map:
+                from strangelang_translate.models.morphosyntax import extract_consonantal_root
+
+                cands_ipa = source.phonology.orthography_to_ipa_candidates(surface_norm, max_candidates=4)
+                for p_seq in cands_ipa:
+                    c_skel = _norm("".join(extract_consonantal_root(p_seq)))
+                    for sr in self.root_map.get(c_skel, []):
+                        if sr.pos != par.pos or sr.inflection_class != par.inflection_class:
+                            continue
+                        lx = source.lexicon.get(sr.lexeme_id)
+                        if lx is None:
+                            continue
+                        for t_aff in tmp_rules:
+                            merged_f = {**sr.inherent_features, **t_aff.features}
+                            inf_ipa, _ = par.inflect(lx, merged_f)
+                            acc = resolve_cell_accent(lx, merged_f, par, source.phonology.prosody)
+                            if _norm(render_lexeme_surface(source, lx, merged_f, inf_ipa, accent=acc)) == surface_norm:
+                                sig = (sr.lexeme_id, sr.concept_id, tuple(sorted(merged_f.items())))
+                                if sig not in seen:
+                                    seen.add(sig)
+                                    results.append(
+                                        CandidateReading(
+                                            lexeme_id=sr.lexeme_id,
+                                            concept_id=sr.concept_id,
+                                            pos=sr.pos,
+                                            features=merged_f,
+                                            frequency=sr.frequency,
+                                        )
+                                    )
+
         return results
 
 
@@ -449,7 +540,9 @@ class ConlangAnalyser:
             raw_words = merged_words
 
         per_tok_cands: list[list[CandidateReading]] = []
-        for w in raw_words:
+        stripped_clitic_feats: dict[int, dict[str, str]] = {}
+        incorporated_objs: dict[int, str] = {}
+        for wi_tok, w in enumerate(raw_words):
             raw_nfc = unicodedata.normalize("NFC", w)
             if not unicase:
                 raw_nfc = raw_nfc.lower()
@@ -466,6 +559,42 @@ class ConlangAnalyser:
                 if w_no_apos != w_punct:
                     cands = idx.lookup_candidates(w_no_apos, source)
                 w_clean = w_no_apos
+            # Clitic peeling (E2-4)
+            if not cands and source.syntax.clitics:
+                for cl in source.syntax.clitics:
+                    if not cl.ipa:
+                        continue
+                    cl_orth = _norm_tok(source.phonology.ipa_to_orthography(cl.ipa))
+                    sep = "" if cl.orthography_join == "attach" else ("'" if cl.orthography_join == "apostrophe" else ("-" if cl.orthography_join == "hyphen" else " "))
+                    if cl.placement in {"proclitic", "phrase_edge_initial"}:
+                        pref_cl = f"{cl_orth}{sep}"
+                        if w_clean.startswith(pref_cl) and len(w_clean) > len(pref_cl):
+                            c_hit = idx.lookup_candidates(w_clean[len(pref_cl) :], source)
+                            if c_hit:
+                                cands = c_hit
+                                stripped_clitic_feats.setdefault(wi_tok, {}).update(cl.features)
+                                break
+                    elif cl.placement in {"enclitic", "wackernagel_2p", "phrase_edge_final"}:
+                        suf_cl = f"{sep}{cl_orth}"
+                        if w_clean.endswith(suf_cl) and len(w_clean) > len(suf_cl):
+                            c_hit = idx.lookup_candidates(w_clean[: -len(suf_cl)], source)
+                            if c_hit:
+                                cands = c_hit
+                                stripped_clitic_feats.setdefault(wi_tok, {}).update(cl.features)
+                                break
+            # Bounded noun incorporation peeling (E2-4)
+            if not cands and source.syntax.noun_incorporation != "none" and idx.stem_map:
+                for cut_i in range(2, max(2, len(w_clean) - 1)):
+                    left_s = w_clean[:cut_i]
+                    right_s = w_clean[cut_i:]
+                    n_hits = [s for s in idx.stem_map.get(left_s, []) if s.pos == "NOUN"]
+                    if not n_hits:
+                        continue
+                    v_hits = [c for c in idx.lookup_candidates(right_s, source) if c.pos == "VERB"]
+                    if v_hits:
+                        cands = v_hits
+                        incorporated_objs[wi_tok] = n_hits[0].concept_id
+                        break
             if not cands:
                 # Productive affix-stripping fallback for unknown/OOV loanwords (suffix, prefix & infix — B1-26)
                 aff_matches: list[tuple[int, str, UniversalPOS, dict[str, str]]] = []
@@ -515,6 +644,16 @@ class ConlangAnalyser:
                     if v_score > best_verb_score:
                         best_verb_score = v_score
                         verb_idx = i
+        has_overt_verb = any(
+            c.pos == "VERB" and not c.is_analytic_marker
+            for cands in per_tok_cands
+            for c in cands
+        )
+        virtual_copula = (
+            not has_overt_verb
+            and source.syntax.copula_strategy in {"zero_present", "zero_all"}
+            and len(raw_words) >= 2
+        )
         if verb_idx is None:
             verb_idx = len(raw_words) - 1 if source.syntax.clause_order.endswith("V") else 0
 
@@ -719,8 +858,8 @@ class ConlangAnalyser:
         nsubj_orig: int | None = None
         obj_orig: int | None = None
 
-        nom_cands = [i for i in core_args if chosen_readings[i].features.get("Case") in {"Nom", "Erg"}]
-        acc_cands = [i for i in core_args if chosen_readings[i].features.get("Case") in {"Acc", "Abs"}]
+        nom_cands = [i for i in core_args if chosen_readings[i].features.get("Case") in {"Nom", "Erg", "Agt", "Intr"}]
+        acc_cands = [i for i in core_args if chosen_readings[i].features.get("Case") in {"Acc", "Abs", "Pat"}]
 
         if nom_cands and acc_cands and nom_cands[0] != acc_cands[0]:
             nsubj_orig = nom_cands[0]
@@ -825,6 +964,7 @@ class ConlangAnalyser:
             new_id = orig_to_new[orig]
             r = chosen_readings[orig]
             feats = dict(r.features)
+            feats.update(stripped_clitic_feats.get(orig, {}))
             feats.update(np_extra_feats.get(orig, {}))
             if orig == verb_idx:
                 feats.update(verb_extra_feats)
@@ -853,7 +993,9 @@ class ConlangAnalyser:
                 head_id = orig_to_new.get(host_orig, new_root)
                 dep_rel = "nmod:poss" if host_orig != verb_idx else "obl"
             elif orig in obl_args or feats.get("Case") in {
-                "Dat", "Loc", "Abl", "Ins", "Voc", "All", "Ben", "Com", "Part", "Ess", "Perl"
+                "Dat", "Loc", "Abl", "Ins", "Voc", "All", "Ben", "Com", "Part", "Ess", "Perl",
+                "Ine", "Ill", "Ela", "Sup", "Subl", "Del", "Ade", "Appr", "Term", "Ori",
+                "Abe", "Prop", "Trans", "Equ", "Sim", "Caus", "Purp", "Mal",
             }:
                 if np_roles.get(orig) == "Standard":
                     adj_cand = next(
@@ -899,14 +1041,32 @@ class ConlangAnalyser:
                 "Dat": "Recipient",
                 "Ben": "Beneficiary",
                 "Loc": "Location",
+                "Ine": "Location",
+                "Sup": "Location",
+                "Ade": "Location",
+                "Appr": "Location",
                 "All": "Goal",
+                "Ill": "Goal",
+                "Subl": "Goal",
+                "Ori": "Goal",
                 "Abl": "Source",
+                "Ela": "Source",
+                "Del": "Source",
                 "Perl": "Path",
+                "Term": "Terminative",
                 "Ins": "Instrument",
                 "Com": "Comitative",
+                "Prop": "Proprietive",
+                "Abe": "Abessive",
                 "Gen": "Possessor",
                 "Part": "Partitive",
                 "Ess": "Essive",
+                "Trans": "Translative",
+                "Equ": "Equative",
+                "Sim": "Equative",
+                "Caus": "Causal",
+                "Purp": "Purposive",
+                "Mal": "Malefactive",
                 "Voc": "Vocative",
             }
             sem_role = np_roles.get(orig) or case_to_role.get(feats.get("Case", ""))
@@ -922,6 +1082,44 @@ class ConlangAnalyser:
                     source_span=raw_words[orig],
                 )
             )
+
+        # Emit incorporated object TokenIRs (E2-4)
+        for v_orig, obj_cid in incorporated_objs.items():
+            v_new = orig_to_new.get(v_orig, new_root)
+            inc_id = len(ir_tokens)
+            ir_tokens.append(
+                TokenIR(
+                    token_id=inc_id,
+                    head_id=v_new,
+                    dep_rel="obj",
+                    concept_id=obj_cid,
+                    pos="NOUN",
+                    features={"Number": "Sing"},
+                    source_span=raw_words[v_orig],
+                )
+            )
+
+        # Synthesise virtual copula root for zero-copula nominal/adjectival clauses (E2-6)
+        if virtual_copula and len(ir_tokens) >= 2:
+            cop_id = len(ir_tokens)
+            subj_tk = ir_tokens[0]
+            pred_tk = ir_tokens[1]
+            subj_tk.head_id = cop_id
+            subj_tk.dep_rel = "nsubj"
+            pred_tk.head_id = cop_id
+            pred_tk.dep_rel = "acomp" if pred_tk.pos == "ADJ" else "attr"
+            ir_tokens.append(
+                TokenIR(
+                    token_id=cop_id,
+                    head_id=-1,
+                    dep_rel="root",
+                    concept_id="be|VERB",
+                    pos="VERB",
+                    features={"Tense": "Pres", "Person": subj_tk.features.get("Person", "3"), "Number": subj_tk.features.get("Number", "Sing")},
+                    source_span="",
+                )
+            )
+            new_root = cop_id
 
         _wh_words = {"who", "what", "where", "when", "why", "how", "which", "whom", "whose"}
         root_ir = next((tk for tk in ir_tokens if tk.token_id == new_root), None)

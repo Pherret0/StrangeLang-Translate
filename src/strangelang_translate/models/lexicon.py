@@ -24,6 +24,7 @@ UniversalPOS = Literal[
     "NUM",
     "PROPN",
     "INTJ",
+    "IDEO",
 ]
 
 LexicalRegister = Literal["colloquial", "neutral", "formal", "conservative", "archaic"]

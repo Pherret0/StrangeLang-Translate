@@ -20,6 +20,8 @@ from strangelang_translate.models.morphosyntax import (
     affix_conditioning_matches,
     apply_infix_to_stem,
     apply_reduplication_to_stem,
+    apply_suprafix_to_stem,
+    apply_templatic_pattern,
     normalise_accent_effect,
     resolve_irregular_form,
 )
@@ -441,15 +443,19 @@ def assemble_cell_with_boundaries(
         if covered == set(merged.keys()):
             return list(base_ipa), [], 0
         extra_feats = {k: v for k, v in merged.items() if k not in covered}
-        pref_rules, infix_rules, suf_rules, circ_rules, redup_rules = paradigm._select_all_affix_rules(
+        pref_rules, infix_rules, suf_rules, circ_rules, redup_rules, sup_rules, tmp_rules = paradigm._select_full_affix_rules(
             extra_feats, only_uncovered=True, stem_ipa=base_ipa
         )
         stem = list(base_ipa)
     else:
         stem = paradigm.extract_stem(lex)
-        pref_rules, infix_rules, suf_rules, circ_rules, redup_rules = paradigm._select_all_affix_rules(
+        pref_rules, infix_rules, suf_rules, circ_rules, redup_rules, sup_rules, tmp_rules = paradigm._select_full_affix_rules(
             merged, only_uncovered=False, stem_ipa=stem
         )
+
+    for trule in tmp_rules:
+        if trule.template_pattern:
+            stem = apply_templatic_pattern(stem, trule.template_pattern, engine=eng)
 
     stem_bnds: list[int] = []
     if infix_rules:
@@ -469,6 +475,15 @@ def assemble_cell_with_boundaries(
             red_prefs.insert(0, rp)
         if rs:
             red_sufs.append(rs)
+
+    for srule in sup_rules:
+        stem = apply_suprafix_to_stem(
+            stem,
+            tone=srule.suprafix_tone,
+            stress=srule.suprafix_stress,
+            target=srule.suprafix_target,
+            engine=eng,
+        )
 
     out: list[str] = []
     boundaries: list[int] = []

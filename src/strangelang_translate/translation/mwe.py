@@ -9,40 +9,109 @@ from strangelang_translate.models.lexicon import UniversalPOS
 from strangelang_translate.translation.ir import SentenceIR, TokenIR
 from strangelang_translate.translation.parsers.base import RawUDParse, RawUDToken
 
-# Registered English phrasal/prepositional verbs -> canonical concept IDs
+# Registered English phrasal/prepositional verbs -> canonical concept IDs (E2-5 expanded)
 PHRASAL_VERBS: dict[tuple[str, str], str] = {
     ("look", "up"): "look_up|VERB",
     ("look", "after"): "look_after|VERB",
+    ("look", "for"): "look_for|VERB",
+    ("look", "out"): "look_out|VERB",
     ("give", "up"): "give_up|VERB",
+    ("give", "back"): "give_back|VERB",
+    ("give", "in"): "give_in|VERB",
     ("run", "into"): "run_into|VERB",
+    ("run", "away"): "run_away|VERB",
+    ("run", "out"): "run_out|VERB",
     ("burn", "up"): "burn_up|VERB",
     ("pick", "up"): "pick_up|VERB",
     ("put", "on"): "put_on|VERB",
+    ("put", "away"): "put_away|VERB",
+    ("put", "down"): "put_down|VERB",
+    ("put", "off"): "put_off|VERB",
+    ("put", "out"): "put_out|VERB",
     ("set", "up"): "set_up|VERB",
+    ("set", "off"): "set_off|VERB",
     ("sit", "down"): "sit_down|VERB",
     ("stand", "up"): "stand_up|VERB",
     ("take", "off"): "take_off|VERB",
+    ("take", "away"): "take_away|VERB",
+    ("take", "back"): "take_back|VERB",
+    ("take", "over"): "take_over|VERB",
     ("turn", "on"): "turn_on|VERB",
+    ("turn", "off"): "turn_off|VERB",
+    ("turn", "around"): "turn_around|VERB",
+    ("turn", "down"): "turn_down|VERB",
     ("wake", "up"): "wake_up|VERB",
+    ("break", "down"): "break_down|VERB",
+    ("break", "in"): "break_in|VERB",
+    ("break", "out"): "break_out|VERB",
+    ("bring", "up"): "bring_up|VERB",
+    ("call", "off"): "call_off|VERB",
+    ("carry", "out"): "carry_out|VERB",
+    ("check", "out"): "check_out|VERB",
+    ("come", "back"): "come_back|VERB",
+    ("come", "in"): "come_in|VERB",
+    ("cut", "off"): "cut_off|VERB",
+    ("fall", "apart"): "fall_apart|VERB",
+    ("find", "out"): "find_out|VERB",
+    ("get", "away"): "get_away|VERB",
+    ("get", "back"): "get_back|VERB",
+    ("get", "up"): "get_up|VERB",
+    ("go", "back"): "go_back|VERB",
+    ("go", "on"): "go_on|VERB",
+    ("go", "out"): "go_out|VERB",
+    ("grow", "up"): "grow_up|VERB",
+    ("hang", "on"): "hang_on|VERB",
+    ("hold", "on"): "hold_on|VERB",
+    ("keep", "on"): "keep_on|VERB",
+    ("lay", "down"): "lay_down|VERB",
+    ("let", "go"): "let_go|VERB",
+    ("make", "up"): "make_up|VERB",
+    ("move", "on"): "move_on|VERB",
+    ("pass", "away"): "pass_away|VERB",
+    ("pass", "out"): "pass_out|VERB",
+    ("point", "out"): "point_out|VERB",
+    ("pull", "off"): "pull_off|VERB",
+    ("show", "up"): "show_up|VERB",
+    ("shut", "down"): "shut_down|VERB",
+    ("throw", "away"): "throw_away|VERB",
+    ("work", "out"): "work_out|VERB",
+}
+
+_TWO_WORD_PREPS: dict[tuple[str, str], tuple[str, str]] = {
+    ("out", "of"): ("out_of", "Source"),
+    ("off", "of"): ("off_of", "Source"),
+    ("up", "to"): ("up_to", "Terminative"),
+    ("because", "of"): ("because_of", "Causal"),
 }
 
 _PREP_ROLE_MAP: dict[str, str] = {
     "to": "Recipient",
     "for": "Beneficiary",
     "in": "Location",
+    "inside": "Location",
+    "within": "Location",
     "at": "Location",
     "on": "Location",
+    "upon": "Location",
+    "near": "Location",
+    "beside": "Location",
+    "by": "Location",
     "into": "Goal",
     "toward": "Goal",
     "towards": "Goal",
     "onto": "Goal",
     "from": "Source",
+    "off": "Source",
     "through": "Path",
     "along": "Path",
     "across": "Path",
     "with": "Instrument",
     "as": "Essive",
     "of": "Possessor",
+    "until": "Terminative",
+    "without": "Abessive",
+    "against": "Malefactive",
+    "like": "Equative",
 }
 
 _ANIMATE_COMITATIVE_LEMMAS: frozenset[str] = frozenset({
@@ -743,6 +812,25 @@ class MWENormaliser:
                             extra_features.setdefault(child.token_id, {})["Prep"] = "than"
                         absorbed_ids.add(tok.token_id)
                         continue
+                # Two-word complex prepositions (out of, off of, up to, because of) (E2-5)
+                if tok.token_id + 1 < len(tokens):
+                    nxt_t = tokens[tok.token_id + 1]
+                    pair_info = _TWO_WORD_PREPS.get((tok.lemma.lower(), nxt_t.lemma.lower()))
+                    if pair_info is not None:
+                        prep_tag, role_tag = pair_info
+                        pobjs2 = [
+                            c for c in tokens
+                            if c.head_id in {tok.token_id, nxt_t.token_id} and c.dep_rel == "pobj"
+                        ]
+                        if pobjs2:
+                            head_tok2 = tokens[tok.head_id]
+                            for child2 in pobjs2:
+                                reparent[child2.token_id] = (head_tok2.token_id, "obl")
+                                semantic_roles[child2.token_id] = role_tag
+                                extra_features.setdefault(child2.token_id, {})["Prep"] = prep_tag
+                            absorbed_ids.add(tok.token_id)
+                            absorbed_ids.add(nxt_t.token_id)
+                            continue
                 role = _PREP_ROLE_MAP.get(tok.lemma)
                 if role:
                     # Find pobj under this prep
