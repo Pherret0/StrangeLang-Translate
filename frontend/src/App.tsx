@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { TranslateApiClient } from "./api/client";
+import { IpaFontModal, type IpaReadoutFontChoice, type IpaUiFontChoice } from "./components/IpaFontModal";
 import { LicenceModal } from "./components/LicenceModal";
 import { OfflineDictionaryModal } from "./components/OfflineDictionaryModal";
 import { PackBar } from "./components/PackBar";
@@ -77,8 +78,31 @@ function formatParserBadge(model?: string, backend?: string): string | null {
   return `Parser: ${formatParserShortName(model)} (${formatParserBackendShort(backend)})`;
 }
 
+function resolveInitialIpaUiFont(): IpaUiFontChoice {
+  try {
+    const saved = window.localStorage.getItem("strangelang_ipa_ui_font");
+    if (saved === "andika" || saved === "gentium" || saved === "system") return saved;
+  } catch {
+    // Ignore storage access restrictions
+  }
+  return "andika";
+}
+
+function resolveInitialIpaReadoutFont(): IpaReadoutFontChoice {
+  try {
+    const saved = window.localStorage.getItem("strangelang_ipa_readout_font");
+    if (saved === "gentium" || saved === "andika" || saved === "system") return saved;
+  } catch {
+    // Ignore storage access restrictions
+  }
+  return "gentium";
+}
+
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<ThemeMode>(resolveInitialTheme);
+  const [ipaUiFont, setIpaUiFont] = useState<IpaUiFontChoice>(resolveInitialIpaUiFont);
+  const [ipaReadoutFont, setIpaReadoutFont] = useState<IpaReadoutFontChoice>(resolveInitialIpaReadoutFont);
+  const [ipaFontModalOpen, setIpaFontModalOpen] = useState(false);
   const [capabilities, setCapabilities] = useState<TranslateCapabilities>(DEFAULT_CAPABILITIES);
   const [packs, setPacks] = useState<PackSummary[]>([]);
   const [activePackId, setActivePackId] = useState<string>("");
@@ -112,6 +136,24 @@ export const App: React.FC = () => {
   }, [theme]);
 
   useEffect(() => {
+    document.documentElement.setAttribute("data-ipa-ui-font", ipaUiFont);
+    try {
+      window.localStorage.setItem("strangelang_ipa_ui_font", ipaUiFont);
+    } catch {
+      // Ignore storage access restrictions
+    }
+  }, [ipaUiFont]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-ipa-readout-font", ipaReadoutFont);
+    try {
+      window.localStorage.setItem("strangelang_ipa_readout_font", ipaReadoutFont);
+    } catch {
+      // Ignore storage access restrictions
+    }
+  }, [ipaReadoutFont]);
+
+  useEffect(() => {
     let cancelled = false;
     async function bootstrap() {
       try {
@@ -121,6 +163,10 @@ export const App: React.FC = () => {
         ]);
         if (cancelled) return;
         setCapabilities(caps);
+        if (caps.local_desktop_mode) {
+          if (caps.ipa_ui_font) setIpaUiFont(caps.ipa_ui_font);
+          if (caps.ipa_readout_font) setIpaReadoutFont(caps.ipa_readout_font);
+        }
         let merged = [...serverPacks];
 
         // Restore browser-local packs cached in IndexedDB if server session lost them after restart
@@ -317,6 +363,14 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="sl-btn"
+            onClick={() => setIpaFontModalOpen(true)}
+            title="Choose bundled SIL OFL fonts for IPA charts and transcription readouts"
+          >
+            IPA Fonts
+          </button>
+          <button
+            type="button"
+            className="sl-btn"
             onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
             aria-label="Toggle theme"
           >
@@ -404,6 +458,27 @@ export const App: React.FC = () => {
         pack={activePack}
         isOpen={licenceModalOpen}
         onClose={() => setLicenceModalOpen(false)}
+      />
+
+      <IpaFontModal
+        open={ipaFontModalOpen}
+        onClose={() => setIpaFontModalOpen(false)}
+        uiFont={ipaUiFont}
+        readoutFont={ipaReadoutFont}
+        onChangeFonts={(next) => {
+          setIpaUiFont(next.uiFont);
+          setIpaReadoutFont(next.readoutFont);
+          if (capabilities.local_desktop_mode) {
+            void apiClient
+              .updatePreferences({
+                ipa_ui_font: next.uiFont,
+                ipa_readout_font: next.readoutFont
+              })
+              .catch(() => {
+                // LocalStorage already holds the choice
+              });
+          }
+        }}
       />
 
       {parserInfo && (

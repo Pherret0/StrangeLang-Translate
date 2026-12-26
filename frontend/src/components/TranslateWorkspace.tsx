@@ -477,15 +477,28 @@ export const TranslateWorkspace: React.FC<TranslateWorkspaceProps> = ({
                   OOV Adapted ({result.oov_borrowings.length})
                 </button>
               )}
-              {result && result.unresolved_prompts.length > 0 && (
-                <button
-                  type="button"
-                  className="sl-btn sl-btn-pill-warn"
-                  onClick={() => setDrawerOpen(true)}
-                >
-                  Review Ambiguities ({result.unresolved_prompts.length})
-                </button>
-              )}
+              {result && result.unresolved_prompts.length > 0 && (() => {
+                const blockingCount = result.unresolved_prompts.filter(
+                  (p) => (p.severity ?? "blocking") === "blocking"
+                ).length;
+                return blockingCount > 0 ? (
+                  <button
+                    type="button"
+                    className="sl-btn sl-btn-pill-warn"
+                    onClick={() => setDrawerOpen(true)}
+                  >
+                    Review Ambiguities ({blockingCount})
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="sl-btn"
+                    onClick={() => setDrawerOpen(true)}
+                  >
+                    Smart Defaults ({result.unresolved_prompts.length})
+                  </button>
+                );
+              })()}
             </div>
           </div>
         </div>

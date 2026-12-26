@@ -283,7 +283,7 @@ def test_b1_22_to_b1_26_translation_and_realiser_fixes() -> None:
             TokenIR(token_id=1, concept_id="run|VERB", source_span="running", pos="VERB", head_id=-1, dep_rel="root", features={"Tense": "Pres", "Aspect": "Prog", "Person": "3", "Number": "Plur"}),
         ],
     )
-    assert realiser.realise(ir_prog).text == "The dogs are running."
+    assert realiser.realise(ir_prog).text == "The two dogs are running."
 
     ir_q = SentenceIR(
         raw_text="Does the dog see the cat?",

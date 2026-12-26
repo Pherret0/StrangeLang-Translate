@@ -1,3 +1,64 @@
+@font-face {
+  font-family: "SL Andika";
+  src: url("../assets/fonts/Andika-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "SL Andika";
+  src: url("../assets/fonts/Andika-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "SL Gentium";
+  src: url("../assets/fonts/Gentium-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "SL Gentium";
+  src: url("../assets/fonts/Gentium-Italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+:root {
+  --font-ipa-ui: "SL Andika", "Andika", "Noto Sans", "Segoe UI", system-ui, sans-serif;
+  --font-ipa-readout: "SL Gentium", "Gentium Plus", "Gentium", "Charis SIL", "Noto Serif", Georgia, serif;
+}
+
+:root[data-ipa-ui-font="andika"] {
+  --font-ipa-ui: "SL Andika", "Andika", "Noto Sans", "Segoe UI", system-ui, sans-serif;
+}
+
+:root[data-ipa-ui-font="gentium"] {
+  --font-ipa-ui: "SL Gentium", "Gentium Plus", "Gentium", "Charis SIL", "Noto Serif", Georgia, serif;
+}
+
+:root[data-ipa-ui-font="system"] {
+  --font-ipa-ui: "Segoe UI", "Noto Sans", "DejaVu Sans", system-ui, -apple-system, sans-serif;
+}
+
+:root[data-ipa-readout-font="gentium"] {
+  --font-ipa-readout: "SL Gentium", "Gentium Plus", "Gentium", "Charis SIL", "Noto Serif", Georgia, serif;
+}
+
+:root[data-ipa-readout-font="andika"] {
+  --font-ipa-readout: "SL Andika", "Andika", "Noto Sans", "Segoe UI", system-ui, sans-serif;
+}
+
+:root[data-ipa-readout-font="system"] {
+  --font-ipa-readout: "Segoe UI", "Noto Sans", "DejaVu Sans", system-ui, -apple-system, sans-serif;
+}
+
 :root,
 [data-theme="light"] {
   --bg: #f6f8fb;
@@ -65,7 +126,11 @@ body {
 }
 
 .ipa-font {
-  font-family: "Noto Sans", "Charis SIL", "DejaVu Sans", "Segoe UI", system-ui, sans-serif;
+  font-family: var(--font-ipa-readout);
+}
+
+.ipa-ui-font {
+  font-family: var(--font-ipa-ui);
 }
 
 .sl-shell {

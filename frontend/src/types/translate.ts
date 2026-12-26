@@ -16,6 +16,8 @@ export interface TranslateCapabilities {
   kaikki_offline_path?: string | null;
   kaikki_entry_count?: number | null;
   check_for_updates?: boolean;
+  ipa_ui_font?: "andika" | "gentium" | "system";
+  ipa_readout_font?: "gentium" | "andika" | "system";
 }
 
 export interface ParserOption {
@@ -125,6 +127,8 @@ export interface AmbiguityPrompt {
   question: string;
   options: AmbiguityOption[];
   recommended_option_id: string;
+  severity?: "blocking" | "silent_default";
+  category?: string;
 }
 
 export interface TranslateRequest {

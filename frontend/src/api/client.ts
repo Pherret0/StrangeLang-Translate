@@ -306,7 +306,14 @@ export class TranslateApiClient {
   async updatePreferences(prefs: {
     check_for_updates?: boolean;
     dismissed_update_version?: string | null;
-  }): Promise<{ check_for_updates: boolean; dismissed_update_version?: string | null }> {
+    ipa_ui_font?: "andika" | "gentium" | "system";
+    ipa_readout_font?: "gentium" | "andika" | "system";
+  }): Promise<{
+    check_for_updates: boolean;
+    dismissed_update_version?: string | null;
+    ipa_ui_font?: "andika" | "gentium" | "system";
+    ipa_readout_font?: "gentium" | "andika" | "system";
+  }> {
     const res = await fetch(`${this.baseUrl}/api/local/update-preferences`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -317,6 +324,8 @@ export class TranslateApiClient {
     return (await res.json()) as {
       check_for_updates: boolean;
       dismissed_update_version?: string | null;
+      ipa_ui_font?: "andika" | "gentium" | "system";
+      ipa_readout_font?: "gentium" | "andika" | "system";
     };
   }
 }

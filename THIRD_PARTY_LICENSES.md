@@ -26,6 +26,16 @@
 * **Usage:** Rendered raster `"SL"` application icon glyphs for the StrangeLang desktop applications.
 * **Licence:** **SIL Open Font License 1.1 (OFL-1.1)**
 
+### Andika (`Andika-Regular.woff2`, `Andika-Bold.woff2`, v7.000)
+* **Author:** SIL International (`https://software.sil.org/andika/`)
+* **Usage:** Bundled sans-serif IPA chart and UI glyph font (default for IPA pickers and phoneme tables; user-switchable via IPA Fonts settings).
+* **Licence:** **SIL Open Font License 1.1 (OFL-1.1)**
+
+### Gentium (`Gentium-Regular.woff2`, `Gentium-Italic.woff2`, v7.000)
+* **Author:** SIL International (`https://software.sil.org/gentium/`)
+* **Usage:** Bundled serif IPA transcription readout font (default for `/IPA/` readouts with tie bars, diacritics, and Chao tone ligatures; user-switchable via IPA Fonts settings).
+* **Licence:** **SIL Open Font License 1.1 (OFL-1.1)**
+
 ---
 
 ## 3. Optional Linguistic Datasets
