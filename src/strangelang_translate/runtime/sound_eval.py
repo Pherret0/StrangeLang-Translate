@@ -139,23 +139,56 @@ def _valid_sonority_onset(
     return False
 
 
+def _declared_diphthong_pairs(
+    diphthongs: list[str] | tuple[str, ...] | set[str] | None,
+) -> set[tuple[str, str]]:
+    """Extract canonical ``(v1_base, v2_base)`` pairs from declared monophonemic diphthongs."""
+    if not diphthongs:
+        return set()
+    pairs: set[tuple[str, str]] = set()
+    for dp in diphthongs:
+        seg = parse_segment(dp)
+        if seg.offglide and seg.parts:
+            pairs.add((seg.parts[0], seg.offglide[0]))
+        elif len(seg.parts) >= 2:
+            pairs.add((seg.parts[0], seg.parts[1]))
+    return pairs
+
+
 def syllabify_phones(
     phones: list[str],
     engine: FeatureEngine,
     phonotactics: PhonotacticsProfile | None = None,
     coda_weight: Literal["heavy", "light"] = "heavy",
+    diphthongs: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> SyllableAnalysis:
     """Syllabify *phones* using Sonority-Guided Maximal Onset respecting *phonotactics*."""
     vowel_idxs = [i for i, p in enumerate(phones) if engine.matches(p, {"syl": True})]
     if not vowel_idxs:
         return _EMPTY_SYLLABLE_ANALYSIS
 
-    # Identify adjacent non-syllabic vowel offglides (e.g. ['p', 'a', 'ɪ̯', 'k']) so they
-    # stay part of the diphthong nucleus instead of becoming codas/onsets (B1-11).
+    # Identify adjacent non-syllabic vowel offglides (e.g. ['p', 'a', 'ɪ̯', 'k']) AND
+    # declared unmarked monophonemic diphthongs (e.g. ['p', 'a', 'ɪ', 'k'] with diphthongs=['aɪ']).
     offglide_of: dict[int, int] = {}
+    diph_pairs = _declared_diphthong_pairs(diphthongs)
+    if diph_pairs:
+        filtered_v: list[int] = []
+        skip_next = False
+        for pos_k, v_idx in enumerate(vowel_idxs):
+            if skip_next:
+                skip_next = False
+                continue
+            filtered_v.append(v_idx)
+            if pos_k + 1 < len(vowel_idxs) and vowel_idxs[pos_k + 1] == v_idx + 1:
+                s1 = parse_segment(phones[v_idx])
+                s2 = parse_segment(phones[v_idx + 1])
+                if s1.parts and s2.parts and (s1.parts[0], s2.parts[0]) in diph_pairs:
+                    offglide_of[v_idx + 1] = v_idx
+                    skip_next = True
+        vowel_idxs = filtered_v
     for v_idx in vowel_idxs:
         nxt = v_idx + 1
-        if nxt < len(phones):
+        if nxt < len(phones) and nxt not in offglide_of:
             n_seg = parse_segment(phones[nxt])
             if "non_syllabic" in n_seg.modifiers:
                 offglide_of[nxt] = v_idx
@@ -557,6 +590,7 @@ def compute_stressed_vowel_indices(
     stress_rule: str,
     engine: FeatureEngine,
     coda_weight: Literal["heavy", "light"] = "heavy",
+    diphthongs: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> set[int]:
     """Identify stressed vowel indices via explicit marks or phonological stress_rule."""
     explicit: set[int] = set()
@@ -587,7 +621,7 @@ def compute_stressed_vowel_indices(
     if stress_rule == "antepenultimate":
         return {vowel_indices[-3] if len(vowel_indices) >= 3 else vowel_indices[0]}
     if stress_rule == "weight_sensitive" and len(vowel_indices) >= 3:
-        syl = syllabify_phones(phones, engine, coda_weight=coda_weight)
+        syl = syllabify_phones(phones, engine, coda_weight=coda_weight, diphthongs=diphthongs)
         penult_idx = vowel_indices[-2]
         if len(syl.syllable_weights) >= 2 and syl.syllable_weights[-2] >= 2:
             return {penult_idx}
@@ -852,6 +886,7 @@ def apply_sound_rule_to_phones_with_boundaries(
     morpheme_boundaries: list[int] | None = None,
     prefix_len: int = 0,
     phonotactics: PhonotacticsProfile | None = None,
+    diphthongs: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> tuple[list[str], list[int], int]:
     """Apply a SoundRuleAST while remapping internal morpheme boundary indices and prefix length."""
     eng = engine or get_feature_engine()
@@ -860,9 +895,11 @@ def apply_sound_rule_to_phones_with_boundaries(
     if not phones and rule.target[0].kind != "zero":
         return list(phones), [], 0
 
-    stressed = compute_stressed_vowel_indices(phones, stress_rule, eng)
+    stressed = compute_stressed_vowel_indices(phones, stress_rule, eng, diphthongs=diphthongs)
     syl_analysis = (
-        syllabify_phones(phones, eng, phonotactics) if rule_uses_syllable_info(rule, eng) else None
+        syllabify_phones(phones, eng, phonotactics, diphthongs=diphthongs)
+        if rule_uses_syllable_info(rule, eng)
+        else None
     )
     old_to_new: dict[int, int] = {}
 
@@ -962,9 +999,10 @@ def apply_sound_rule_to_phones(
     stress_rule: str = "penultimate",
     engine: FeatureEngine | None = None,
     phonotactics: PhonotacticsProfile | None = None,
+    diphthongs: list[str] | tuple[str, ...] | set[str] | None = None,
 ) -> list[str]:
     """Apply a single SoundRuleAST left-to-right to an IPA phone list."""
     out, _, _ = apply_sound_rule_to_phones_with_boundaries(
-        phones, rule, stress_rule, engine, phonotactics=phonotactics
+        phones, rule, stress_rule, engine, phonotactics=phonotactics, diphthongs=diphthongs
     )
     return out

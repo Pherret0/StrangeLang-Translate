@@ -18,6 +18,10 @@ export interface TranslateCapabilities {
   check_for_updates?: boolean;
   ipa_ui_font?: "andika" | "gentium" | "system";
   ipa_readout_font?: "gentium" | "andika" | "system";
+  show_advanced_typology?: boolean;
+  enable_extipa?: boolean;
+  enable_para_ipa?: boolean;
+  show_rare_typology?: boolean;
 }
 
 export interface ParserOption {

@@ -308,11 +308,19 @@ export class TranslateApiClient {
     dismissed_update_version?: string | null;
     ipa_ui_font?: "andika" | "gentium" | "system";
     ipa_readout_font?: "gentium" | "andika" | "system";
+    show_advanced_typology?: boolean;
+    enable_extipa?: boolean;
+    enable_para_ipa?: boolean;
+    show_rare_typology?: boolean;
   }): Promise<{
     check_for_updates: boolean;
     dismissed_update_version?: string | null;
     ipa_ui_font?: "andika" | "gentium" | "system";
     ipa_readout_font?: "gentium" | "andika" | "system";
+    show_advanced_typology?: boolean;
+    enable_extipa?: boolean;
+    enable_para_ipa?: boolean;
+    show_rare_typology?: boolean;
   }> {
     const res = await fetch(`${this.baseUrl}/api/local/update-preferences`, {
       method: "POST",
@@ -326,6 +334,10 @@ export class TranslateApiClient {
       dismissed_update_version?: string | null;
       ipa_ui_font?: "andika" | "gentium" | "system";
       ipa_readout_font?: "gentium" | "andika" | "system";
+      show_advanced_typology?: boolean;
+      enable_extipa?: boolean;
+      enable_para_ipa?: boolean;
+      show_rare_typology?: boolean;
     };
   }
 }

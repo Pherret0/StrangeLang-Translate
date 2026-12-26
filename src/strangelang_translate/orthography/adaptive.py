@@ -2044,6 +2044,32 @@ def resolve_orthography(
     keep_phones = inv_set | custom_rule_phones
     final_phoneme_map = {p: g for p, g in assigned.items() if p in keep_phones}
 
+    # Preserve declared monophonemic diphthongs as natural vowel digraphs (E1-2)
+    if phonology.diphthongs:
+        for dp in phonology.diphthongs:
+            clean_dp = PhonologyConfig._strip_suprasegmental_for_ortho(dp)
+            if not clean_dp or clean_dp in final_phoneme_map:
+                continue
+            ds = parse_segment(clean_dp)
+            v1 = ds.parts[0] if ds.parts else ""
+            v2 = ds.offglide[0] if ds.offglide else (ds.parts[1] if len(ds.parts) >= 2 else "")
+            if not v1:
+                continue
+            g1 = final_phoneme_map.get(v1) or assigned.get(v1) or v1
+            g2 = (final_phoneme_map.get(v2) or assigned.get(v2) or v2) if v2 else ""
+            d_graph = f"{g1}{g2}"
+            final_phoneme_map[clean_dp] = d_graph
+            keep_phones.add(clean_dp)
+            if clean_dp not in entries_by_ipa:
+                entries_by_ipa[clean_dp] = PhonemeMappingEntry(
+                    ipa=clean_dp,
+                    grapheme=d_graph,
+                    source="adaptive_primary",
+                    reason="declared monophonemic diphthong",
+                )
+            if clean_dp not in raw_inventory:
+                raw_inventory.append(clean_dp)
+
     # Preserve inventory ordering in entries
     ordered_entries: list[PhonemeMappingEntry] = []
     seen_entry: set[str] = set()

@@ -225,6 +225,14 @@ CALENDAR_NOUNS: set[str] = {
 
 _ORDINAL_NUM_RE = re.compile(r"^(\d+)(st|nd|rd|th)$", re.IGNORECASE)
 
+_WH_LEMMAS: frozenset[str] = frozenset({
+    "who", "what", "where", "when", "why", "how", "which", "whom", "whose",
+})
+
+_SUBORD_MARK_LEMMAS: frozenset[str] = frozenset({
+    "that", "because", "if", "when", "although", "though", "while", "before", "after", "unless", "since",
+})
+
 _MODAL_AUX_LEMMAS: dict[str, str] = {
     "can": "can",
     "ca": "can",
@@ -711,7 +719,30 @@ class MWENormaliser:
                 # Absorb Saxon genitive clitic; head noun retains nmod:poss link
                 absorbed_ids.add(tok.token_id)
 
+            elif tok.dep_rel == "cc" and tok.head_id >= 0:
+                head_tok = tokens[tok.head_id]
+                scope = "clause" if head_tok.upos in {"VERB", "AUX"} else "np"
+                extra_features.setdefault(tok.token_id, {})["CoordScope"] = scope
+
+            elif tok.dep_rel == "advmod" and tok.lemma.lower() in {"more", "most"} and tok.head_id >= 0:
+                head_tok = tokens[tok.head_id]
+                if head_tok.upos in {"ADJ", "ADV"}:
+                    extra_features.setdefault(head_tok.token_id, {})["Degree"] = (
+                        "Cmp" if tok.lemma.lower() == "more" else "Sup"
+                    )
+                    absorbed_ids.add(tok.token_id)
+
             elif tok.dep_rel in {"prep", "dative", "case"} and tok.head_id >= 0:
+                if tok.lemma.lower() == "than":
+                    pobjs = [c for c in tokens if c.head_id == tok.token_id and c.dep_rel == "pobj"]
+                    if pobjs:
+                        head_tok = tokens[tok.head_id]
+                        for child in pobjs:
+                            reparent[child.token_id] = (head_tok.token_id, "obl:cmp")
+                            semantic_roles[child.token_id] = "Standard"
+                            extra_features.setdefault(child.token_id, {})["Prep"] = "than"
+                        absorbed_ids.add(tok.token_id)
+                        continue
                 role = _PREP_ROLE_MAP.get(tok.lemma)
                 if role:
                     # Find pobj under this prep
@@ -829,11 +860,21 @@ class MWENormaliser:
                 )
             )
 
-        # Clause-level mood detection (C1-5): Interrogative, Imperative, Conditional
+        # Clause-level mood, question_type, imperative & prohibitive detection (C1-5, E1-6)
         root_ir = next((tk for tk in ir_tokens if tk.token_id == root_id), None)
+        eff_sentence_type = parse.sentence_type
+        question_type: str = "none"
+        is_prohibitive = False
         if root_ir is not None and root_ir.pos == "VERB":
             if parse.punctuation == "?" or parse.sentence_type == "interrogative":
                 root_ir.features.setdefault("Mood", "Int")
+                has_wh = any(
+                    tk.features.get("PronType") == "Int"
+                    or tk.concept_id.split("|", 1)[0].lower() in _WH_LEMMAS
+                    for tk in ir_tokens
+                )
+                question_type = "wh" if has_wh else "polar"
+                eff_sentence_type = "interrogative"
             elif (
                 any(
                     tk.head_id == root_id and tk.dep_rel == "aux" and tk.concept_id == "would|AUX"
@@ -856,11 +897,16 @@ class MWENormaliser:
                 root_ir.features["Mood"] = "Imp"
                 root_ir.features.setdefault("Person", "2")
                 root_ir.features.setdefault("Number", "Sing")
+                eff_sentence_type = "imperative"
+                if root_ir.features.get("Polarity") == "Neg":
+                    is_prohibitive = True
 
         return SentenceIR(
             tokens=ir_tokens,
             root_id=root_id,
-            sentence_type=parse.sentence_type,  # type: ignore[arg-type]
+            sentence_type=eff_sentence_type,  # type: ignore[arg-type]
+            question_type=question_type,  # type: ignore[arg-type]
+            is_prohibitive=is_prohibitive,
             punctuation=parse.punctuation,
             raw_text=parse.raw_text,
         )

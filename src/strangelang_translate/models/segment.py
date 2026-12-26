@@ -293,10 +293,10 @@ class Segment:
 
     @property
     def is_diphthong(self) -> bool:
-        """True if this segment represents a monophonemic diphthong (a͡ɪ or aɪ̯)."""
+        """True if this segment represents a monophonemic diphthong (a͡ɪ, aɪ̯, or declared aɪ)."""
         if self.offglide:
             return True
-        if len(self.parts) == 2 and self.tie:
+        if len(self.parts) == 2:
             return (
                 self.parts[0] in _DEFAULT_VOWEL_BASES
                 and self.parts[1] in _DEFAULT_VOWEL_BASES

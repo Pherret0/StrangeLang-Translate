@@ -15,6 +15,7 @@ from strangelang_translate.models.phonology import (
     WordGenConfig,
     get_feature_engine,
 )
+from strangelang_translate.models.segment import parse_segment
 from strangelang_translate.runtime.oov_eval import apply_word_normalisation
 from strangelang_translate.runtime.sound_eval import _sonority_rank
 
@@ -395,6 +396,27 @@ def partition_vowel_harmony(
             else:
                 unrnd.append(v)
         return rnd or list(vowels), unrnd or list(vowels), []
+    if mode == "atr":
+        plus_atr: list[str] = []
+        minus_atr: list[str] = []
+        neutral: list[str] = []
+        for v in vowels:
+            feats = eng.get_features(v)
+            base, _, _ = eng.split_phone(v)
+            if feats.get("atr"):
+                plus_atr.append(v)
+            elif feats.get("rtr") or base in {"ɪ", "ʊ", "ɛ", "ɔ", "ʏ", "œ", "ʌ", "æ", "ɑ"}:
+                minus_atr.append(v)
+            elif base in {"a", "ə", "ɐ"}:
+                neutral.append(v)
+            elif base in {"i", "u", "e", "o", "y", "ø", "ɤ", "ɯ"}:
+                plus_atr.append(v)
+            else:
+                neutral.append(v)
+        if not minus_atr and neutral:
+            minus_atr = list(neutral)
+            neutral = []
+        return plus_atr or list(vowels), minus_atr or list(vowels), neutral
     return list(vowels), list(vowels), []
 
 
@@ -563,11 +585,20 @@ def generate_syllable(
                 if not onset:
                     onset = [_weighted_choice(rng, w_pool)]
 
-    # Nucleus selection
+    # Nucleus selection (including declared monophonemic diphthongs at 0.45x default weight)
     v_pool = [v for v in (preferred_vowels or []) if v in vowels]
     if not v_pool or rng.random() < 0.20:
-        v_pool = vowels
-    nuc = _weighted_choice(rng, compute_zipf_weights(v_pool, overrides, eng))
+        v_pool = list(vowels)
+    w_v_pool = compute_zipf_weights(v_pool, overrides, eng)
+    if phonology.diphthongs:
+        v_pool_set = set(v_pool)
+        for dp in phonology.diphthongs:
+            ds = parse_segment(dp)
+            head_v = ds.parts[0] if ds.parts else ""
+            if not v_pool_set or head_v in v_pool_set or any(v.startswith(head_v) for v in v_pool):
+                d_w = float(overrides.get(dp, 0.45 * 2.0))
+                w_v_pool.append((dp, max(0.05, d_w)))
+    nuc = _weighted_choice(rng, w_v_pool)
     if phonology.prosody.system == "tone" and phonology.prosody.tones:
         tone_code = rng.choice(phonology.prosody.tones)
         feat_key = TONE_TO_FEATURE.get(tone_code)

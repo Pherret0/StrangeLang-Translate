@@ -197,32 +197,71 @@ class EnglishRealiser:
             applied_tags={**tags, **applied},
         )
 
-    def _render_english(self, ir: SentenceIR, source_state: LanguageState | None = None) -> str:
-        root = ir.by_id(ir.root_id)
-        if root is None:
-            return ""
+    def _realise_degree_mod(
+        self,
+        ir: SentenceIR,
+        tok: TokenIR,
+        source_state: LanguageState | None = None,
+    ) -> list[str]:
+        m_lex = _lookup_hint_lexeme(tok, source_state)
+        base_w = (
+            m_lex.en_surface
+            if (m_lex and m_lex.en_surface)
+            else tok.concept_id.split("|")[0].replace("_", " ")
+        )
+        deg = tok.features.get("Degree")
+        words_d: list[str] = []
+        if deg == "Cmp":
+            tag = "RBR" if tok.pos == "ADV" else "JJR"
+            inf = getInflection(base_w.lower(), tag=tag)
+            if inf and inf[0].lower() != base_w.lower():
+                words_d.append(inf[0])
+            else:
+                words_d.extend(["more", base_w])
+        elif deg == "Sup":
+            tag = "RBS" if tok.pos == "ADV" else "JJS"
+            inf = getInflection(base_w.lower(), tag=tag)
+            if inf and inf[0].lower() != base_w.lower():
+                words_d.append(inf[0])
+            else:
+                words_d.extend(["most", base_w])
+        else:
+            words_d.append(base_w)
+        for cmp_c in [c for c in ir.children_of(tok.token_id) if c.dep_rel == "obl:cmp"]:
+            words_d.append("than")
+            words_d.extend(self._realise_np(ir, cmp_c, is_subject=False, source_state=source_state))
+        return words_d
 
-        subj = next(
-            (t for t in ir.tokens if t.head_id == root.token_id and t.dep_rel in {"nsubj", "nsubj:pass"}),
-            None,
-        )
-        obj = next(
-            (t for t in ir.tokens if t.head_id == root.token_id and t.dep_rel == "obj"),
-            None,
-        )
-        obls = [
-            t for t in ir.tokens if t.head_id == root.token_id and t.dep_rel in {"iobj", "obl"}
-        ]
-        advs = [t for t in ir.tokens if t.head_id == root.token_id and t.dep_rel == "advmod"]
+    def _realise_clause(
+        self,
+        ir: SentenceIR,
+        c_root: TokenIR,
+        *,
+        is_main: bool = False,
+        source_state: LanguageState | None = None,
+    ) -> list[str]:
+        children = ir.children_of(c_root.token_id)
+        marks = [t for t in children if t.dep_rel == "mark"]
+        subj = next((t for t in children if t.dep_rel in {"nsubj", "nsubj:pass"}), None)
+        obj = next((t for t in children if t.dep_rel == "obj"), None)
+        obls = [t for t in children if t.dep_rel in {"iobj", "obl"}]
+        advs = [t for t in children if t.dep_rel == "advmod"]
+        modal_aux = next((t for t in children if t.dep_rel == "aux" and t.pos == "AUX"), None)
+        comps = [t for t in children if t.dep_rel in {"acomp", "attr", "oprd"}]
+        ccomps = [t for t in children if t.dep_rel in {"ccomp", "xcomp"}]
+        advcls = [t for t in children if t.dep_rel == "advcl"]
+        conjs = [t for t in children if t.dep_rel == "conj" and t.pos in {"VERB", "AUX"}]
+        ccs = [t for t in children if t.dep_rel == "cc"]
 
-        modal_aux = next(
-            (t for t in ir.tokens if t.head_id == root.token_id and t.dep_rel == "aux" and t.pos == "AUX"),
-            None,
+        is_question = is_main and (ir.punctuation == "?" or ir.sentence_type == "interrogative")
+        is_wh = is_question and ir.question_type == "wh"
+        subj_is_wh = bool(
+            subj is not None
+            and (
+                subj.features.get("PronType") == "Int"
+                or subj.concept_id.split("|", 1)[0].lower() in {"who", "what", "which"}
+            )
         )
-        comps = [
-            t for t in ir.tokens if t.head_id == root.token_id and t.dep_rel in {"acomp", "attr", "oprd"}
-        ]
-        is_question = ir.punctuation == "?" or getattr(ir, "sentence_type", "") == "interrogative"
 
         subj_words = (
             self._realise_np(ir, subj, is_subject=True, source_state=source_state)
@@ -230,12 +269,18 @@ class EnglishRealiser:
             else []
         )
         verb_words = self._realise_verb_phrase(
-            root, subj, modal_aux=modal_aux, source_state=source_state, is_question=is_question
+            c_root,
+            subj,
+            modal_aux=modal_aux,
+            source_state=source_state,
+            is_question=(is_question and not (is_wh and subj_is_wh)),
         )
 
         words: list[str] = []
-        if is_question and subj_words and verb_words:
-            # Invert finite auxiliary/modal/copula (or inserted do-support) before subject (B1-24)
+        for mk in marks:
+            words.append(mk.concept_id.split("|", 1)[0].replace("_", " "))
+
+        if is_question and not (is_wh and subj_is_wh) and subj_words and verb_words:
             words.append(verb_words[0])
             words.extend(subj_words)
             words.extend(verb_words[1:])
@@ -246,17 +291,14 @@ class EnglishRealiser:
         if obj is not None:
             words.extend(self._realise_np(ir, obj, is_subject=False, source_state=source_state))
 
-        # Realise predicate complements (acomp/attr/oprd) — Fix B1-24
+        for cc_cl in ccomps:
+            words.extend(self._realise_clause(ir, cc_cl, is_main=False, source_state=source_state))
+
         for comp in comps:
             if comp.pos in {"NOUN", "PRON", "PROPN"}:
                 words.extend(self._realise_np(ir, comp, is_subject=False, source_state=source_state))
             else:
-                comp_lex = _lookup_hint_lexeme(comp, source_state)
-                words.append(
-                    comp_lex.en_surface
-                    if (comp_lex and comp_lex.en_surface)
-                    else comp.concept_id.split("|")[0].replace("_", " ")
-                )
+                words.extend(self._realise_degree_mod(ir, comp, source_state=source_state))
 
         for obl in obls:
             if obl.dep_rel == "vocative" or obl.semantic_role == "Vocative" or obl.features.get("Case") == "Voc":
@@ -265,29 +307,46 @@ class EnglishRealiser:
                 prep = obl.features.get("Prep") or _ROLE_PREP.get(obl.semantic_role or "", "in")
                 words.append(prep)
                 words.extend(self._realise_np(ir, obl, is_subject=False, source_state=source_state))
-        if obj is None and root.features.get("Voice") == "Refl":
+        if obj is None and c_root.features.get("Voice") == "Refl":
             p_key = (
-                root.features.get("Person") or (subj.features.get("Person") if subj else "3"),
-                root.features.get("Number") or (subj.features.get("Number") if subj else "Sing"),
+                c_root.features.get("Person") or (subj.features.get("Person") if subj else "3"),
+                c_root.features.get("Number") or (subj.features.get("Number") if subj else "Sing"),
             )
             words.append(_REFLEXIVE_BY_PERS_NUM.get(p_key, "themselves"))
 
         for adv in advs:
-            adv_lex = _lookup_hint_lexeme(adv, source_state)
-            words.append(
-                adv_lex.en_surface
-                if (adv_lex and adv_lex.en_surface)
-                else adv.concept_id.split("|")[0].replace("_", " ")
-            )
+            words.extend(self._realise_degree_mod(ir, adv, source_state=source_state))
 
-        # Remoteness tense English realisation when no temporal adverb is present (C2-2)
-        if not advs:
-            r_tense = root.features.get("Tense")
+        if is_main and not advs:
+            r_tense = c_root.features.get("Tense")
             if r_tense == "RemPast":
                 words.extend(["long", "ago"])
             elif r_tense == "RemFut":
                 words.append("someday")
 
+        for av_cl in advcls:
+            words.extend(self._realise_clause(ir, av_cl, is_main=False, source_state=source_state))
+
+        # Front non-subject wh-words in English wh-questions
+        if is_wh and not subj_is_wh:
+            wh_set = {"who", "what", "where", "when", "why", "how", "which", "whom", "whose"}
+            wh_pos = next((idx for idx, w in enumerate(words) if w.lower() in wh_set), None)
+            if wh_pos is not None and wh_pos > 0:
+                wh_tok = words.pop(wh_pos)
+                words.insert(0, wh_tok)
+
+        for cj_cl in conjs:
+            if ccs:
+                words.append(ccs[0].concept_id.split("|", 1)[0].replace("_", " "))
+            words.extend(self._realise_clause(ir, cj_cl, is_main=False, source_state=source_state))
+
+        return words
+
+    def _render_english(self, ir: SentenceIR, source_state: LanguageState | None = None) -> str:
+        root = ir.by_id(ir.root_id)
+        if root is None:
+            return ""
+        words = self._realise_clause(ir, root, is_main=True, source_state=source_state)
         if not words:
             return ""
         text = " ".join(words)
@@ -332,12 +391,7 @@ class EnglishRealiser:
         mods = [c for c in children if c.dep_rel == "amod"]
         adj_words: list[str] = []
         for m in mods:
-            m_lex = _lookup_hint_lexeme(m, source_state)
-            adj_words.append(
-                m_lex.en_surface
-                if (m_lex and m_lex.en_surface)
-                else m.concept_id.split("|")[0].replace("_", " ")
-            )
+            adj_words.extend(self._realise_degree_mod(ir, m, source_state=source_state))
         compounds = [c for c in children if c.dep_rel == "compound"]
         comp_words: list[str] = []
         for cp in compounds:
@@ -349,6 +403,9 @@ class EnglishRealiser:
             )
         poss = [c for c in children if c.dep_rel == "nmod:poss"]
         dets = [c for c in children if c.dep_rel == "det"]
+        rel_clauses = [c for c in children if c.dep_rel == "acl:relcl"]
+        np_conjs = [c for c in children if c.dep_rel == "conj"]
+        np_ccs = [c for c in children if c.dep_rel == "cc"]
 
         if num_words:
             np_core = num_words + adj_words + comp_words + [noun_word]
@@ -387,6 +444,13 @@ class EnglishRealiser:
 
         if nom_poss_words:
             np_core = np_core + nom_poss_words
+        for rc_cl in rel_clauses:
+            np_core.append("that")
+            np_core.extend(self._realise_clause(ir, rc_cl, is_main=False, source_state=source_state))
+        for cj in np_conjs:
+            if np_ccs:
+                np_core.append(np_ccs[0].concept_id.split("|", 1)[0].replace("_", " "))
+            np_core.extend(self._realise_np(ir, cj, is_subject=is_subject, source_state=source_state))
         return np_core
 
     def _realise_verb_phrase(

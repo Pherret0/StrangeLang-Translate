@@ -334,6 +334,10 @@ def create_app(
             check_for_updates=cur_settings.check_for_updates if cur_settings is not None else False,
             ipa_ui_font=cur_settings.ipa_ui_font if cur_settings is not None else "andika",
             ipa_readout_font=cur_settings.ipa_readout_font if cur_settings is not None else "gentium",
+            show_advanced_typology=cur_settings.show_advanced_typology if cur_settings is not None else False,
+            enable_extipa=cur_settings.enable_extipa if cur_settings is not None else False,
+            enable_para_ipa=cur_settings.enable_para_ipa if cur_settings is not None else False,
+            show_rare_typology=cur_settings.show_rare_typology if cur_settings is not None else False,
         )
 
     @app.get("/api/metrics")
@@ -670,6 +674,14 @@ def create_app(
             settings.ipa_ui_font = req.ipa_ui_font
         if req.ipa_readout_font is not None:
             settings.ipa_readout_font = req.ipa_readout_font
+        if req.show_advanced_typology is not None:
+            settings.show_advanced_typology = req.show_advanced_typology
+        if req.enable_extipa is not None:
+            settings.enable_extipa = req.enable_extipa
+        if req.enable_para_ipa is not None:
+            settings.enable_para_ipa = req.enable_para_ipa
+        if req.show_rare_typology is not None:
+            settings.show_rare_typology = req.show_rare_typology
         save_desktop_settings(settings)
         return JSONResponse(
             {
@@ -677,6 +689,10 @@ def create_app(
                 "dismissed_update_version": settings.dismissed_update_version,
                 "ipa_ui_font": settings.ipa_ui_font,
                 "ipa_readout_font": settings.ipa_readout_font,
+                "show_advanced_typology": settings.show_advanced_typology,
+                "enable_extipa": settings.enable_extipa,
+                "enable_para_ipa": settings.enable_para_ipa,
+                "show_rare_typology": settings.show_rare_typology,
             }
         )
 

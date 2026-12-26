@@ -111,6 +111,10 @@ class DesktopSettings(BaseModel):
     ipa_chart_layout: Literal["official", "wikipedia"] = "official"
     ipa_ui_font: Literal["andika", "gentium", "system"] = "andika"
     ipa_readout_font: Literal["gentium", "andika", "system"] = "gentium"
+    show_advanced_typology: bool = False
+    enable_extipa: bool = False
+    enable_para_ipa: bool = False
+    show_rare_typology: bool = False
 
 
 def _settings_path(data_dir: Path | None = None, *, create: bool = False) -> Path:

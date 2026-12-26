@@ -498,6 +498,11 @@ class ConlangGenerator:
         ):
             verb_features["Mood"] = "Int"
 
+        # Dedicated prohibitive mood affix when requested (E1-6)
+        if ir.is_prohibitive and target.syntax.prohibitive_strategy == "dedicated_affix":
+            if self._paradigm_has_feature(target, "VERB", "Mood", "Proh"):
+                verb_features["Mood"] = "Proh"
+
         is_bare_inf = (
             subj is None
             and root.features.get("VerbForm") == "Inf"
@@ -558,6 +563,102 @@ class ConlangGenerator:
         }
 
         # Realize Noun Phrases (nsubj, obj, iobj, obl)
+        def realize_mod_with_degree(
+            mod: TokenIR, m_feats: dict[str, str]
+        ) -> list[tuple[str, str, RenderedTokenEvent]]:
+            visited_ids.add(mod.token_id)
+            deg = mod.features.get("Degree")
+            items_m: list[tuple[str, str, RenderedTokenEvent]] = []
+            if deg in {"Cmp", "Sup"}:
+                m_feats = {**m_feats, "Degree": deg}
+                has_synth = self._paradigm_has_feature(target, mod.pos, "Degree", deg)
+                if not has_synth:
+                    mk_key = f"Degree={deg}"
+                    mk_ref = target.syntax.analytic_markers.get(mk_key) or (
+                        "more|ADV" if deg == "Cmp" else "most|ADV"
+                    )
+                    mk_lex = target.find_lexeme_by_id_or_concept(mk_ref)
+                    if mk_lex is not None:
+                        mk_surf = render_lexeme_surface(target, mk_lex, {}, mk_lex.ipa)
+                        items_m.append(
+                            (
+                                mk_surf,
+                                "".join(mk_lex.ipa),
+                                RenderedTokenEvent(
+                                    surface=mk_surf,
+                                    ipa="".join(mk_lex.ipa),
+                                    concept_id=mk_key,
+                                    pos=mk_lex.pos,
+                                    root_label=deg.upper(),
+                                    feature_tags=[],
+                                    is_analytic_marker=True,
+                                ),
+                            )
+                        )
+            items_m.append(
+                self._render_token(
+                    mod,
+                    m_feats,
+                    target,
+                    oov_mode,
+                    donor_state,
+                    declarative_oov_chain,
+                    oov_borrowings,
+                    oov_records=oov_records,
+                    oov_cache=oov_cache,
+                )
+            )
+            # Stassen comparison standard (obl:cmp)
+            for cmp_std in [c for c in ir.children_of(mod.token_id) if c.dep_rel == "obl:cmp" and c.token_id not in visited_ids]:
+                strat = target.syntax.comparison_strategy
+                if strat == "ablative":
+                    items_m.extend(realize_np(cmp_std, _pick_case_for_role("Source", cmp_std.pos), "Source"))
+                elif strat == "locative":
+                    items_m.extend(realize_np(cmp_std, _pick_case_for_role("Location", cmp_std.pos), "Location"))
+                elif strat == "exceed":
+                    ex_ref = target.syntax.analytic_markers.get("Role=Exceed", "exceed|VERB")
+                    ex_lex = target.find_lexeme_by_id_or_concept(ex_ref)
+                    if ex_lex is not None:
+                        ex_surf = render_lexeme_surface(target, ex_lex, {}, ex_lex.ipa)
+                        items_m.append(
+                            (
+                                ex_surf,
+                                "".join(ex_lex.ipa),
+                                RenderedTokenEvent(
+                                    surface=ex_surf,
+                                    ipa="".join(ex_lex.ipa),
+                                    concept_id="Role=Exceed",
+                                    pos=ex_lex.pos,
+                                    root_label="EXCEED",
+                                    feature_tags=[],
+                                    is_analytic_marker=True,
+                                ),
+                            )
+                        )
+                    items_m.extend(realize_np(cmp_std, "Acc"))
+                else:
+                    th_ref = target.syntax.analytic_markers.get("Role=Standard", "than|ADP")
+                    th_lex = target.find_lexeme_by_id_or_concept(th_ref)
+                    if th_lex is not None:
+                        th_surf = render_lexeme_surface(target, th_lex, {}, th_lex.ipa)
+                        items_m.append(
+                            (
+                                th_surf,
+                                "".join(th_lex.ipa),
+                                RenderedTokenEvent(
+                                    surface=th_surf,
+                                    ipa="".join(th_lex.ipa),
+                                    concept_id="Role=Standard",
+                                    pos=th_lex.pos,
+                                    root_label="THAN",
+                                    feature_tags=[],
+                                    is_analytic_marker=True,
+                                ),
+                            )
+                        )
+                    items_m.extend(realize_np(cmp_std, "Nom"))
+            return items_m
+
         def realize_np_parts(
             tok: TokenIR, role_case: str, sem_role: str | None = None
         ) -> tuple[list[tuple[str, str, RenderedTokenEvent]], bool]:
@@ -571,6 +672,9 @@ class ConlangGenerator:
             compounds = [c for c in children if c.dep_rel == "compound"]
             poss = [c for c in children if c.dep_rel == "nmod:poss"]
             noun_obls = [c for c in children if c.dep_rel in {"obl", "nmod", "appos"}]
+            rel_clauses = [c for c in children if c.dep_rel == "acl:relcl"]
+            np_conjs = [c for c in children if c.dep_rel == "conj"]
+            np_ccs = [c for c in children if c.dep_rel == "cc"]
             explicit_dets = [
                 c
                 for c in children
@@ -730,21 +834,8 @@ class ConlangGenerator:
 
             adj_items: list[tuple[str, str, RenderedTokenEvent]] = []
             for mod in mods:
-                visited_ids.add(mod.token_id)
                 m_feats = {**np_agree_feats, "Case": role_case, "Number": tok_feats["Number"]}
-                adj_items.append(
-                    self._render_token(
-                        mod,
-                        m_feats,
-                        target,
-                        oov_mode,
-                        donor_state,
-                        declarative_oov_chain,
-                        oov_borrowings,
-                        oov_records=oov_records,
-                        oov_cache=oov_cache,
-                    )
-                )
+                adj_items.extend(realize_mod_with_degree(mod, m_feats))
 
             inline_poss_items: list[tuple[str, str, RenderedTokenEvent]] = []
             prep_poss_items: list[tuple[str, str, RenderedTokenEvent]] = []
@@ -837,9 +928,15 @@ class ConlangGenerator:
 
             core_np: list[tuple[str, str, RenderedTokenEvent]] = comp_items + [(head_surf, head_ipa, head_ev)]
             if target.syntax.adj_noun_order == "adj_noun":
-                core_np = num_items + adj_items + core_np
+                core_np = adj_items + core_np
             else:
-                core_np = num_items + core_np + adj_items
+                core_np = core_np + adj_items
+
+            if num_items:
+                if target.syntax.num_noun_order == "noun_num":
+                    core_np = core_np + num_items
+                else:
+                    core_np = num_items + core_np
 
             if inline_poss_items:
                 if target.syntax.genitive_order == "possessor_possessed":
@@ -853,10 +950,69 @@ class ConlangGenerator:
                 else:
                     core_np = core_np + det_items
 
+            if rel_clauses:
+                rc_items: list[tuple[str, str, RenderedTokenEvent]] = []
+                for rc_tok in rel_clauses:
+                    if rc_tok.token_id not in visited_ids:
+                        rc_items.extend(realize_clause(rc_tok, is_main=False, rel_head=tok))
+                if target.syntax.rel_clause_order == "rel_n":
+                    core_np = rc_items + core_np
+                else:
+                    core_np = core_np + rc_items
+
             if prep_poss_items:
                 core_np = core_np + prep_poss_items
             if post_np_items:
                 core_np = core_np + post_np_items
+
+            # NP coordination (conj + cc) propagating role_case (E1-6)
+            if np_conjs:
+                cc_items: list[tuple[str, str, RenderedTokenEvent]] = []
+                for cc_tok in np_ccs:
+                    visited_ids.add(cc_tok.token_id)
+                    coord_ref = target.syntax.analytic_markers.get("Coord=NP")
+                    cc_lex = (
+                        target.find_lexeme_by_id_or_concept(coord_ref, pos="CCONJ")
+                        if coord_ref
+                        else None
+                    )
+                    if cc_lex is not None:
+                        cc_surf = render_lexeme_surface(target, cc_lex, {}, cc_lex.ipa)
+                        cc_items.append(
+                            (
+                                cc_surf,
+                                "".join(cc_lex.ipa),
+                                RenderedTokenEvent(
+                                    surface=cc_surf,
+                                    ipa="".join(cc_lex.ipa),
+                                    concept_id="Coord=NP",
+                                    pos=cc_lex.pos,
+                                    root_label="AND",
+                                    feature_tags=[],
+                                    is_analytic_marker=True,
+                                ),
+                            )
+                        )
+                    else:
+                        cc_items.append(
+                            self._render_token(
+                                cc_tok,
+                                {},
+                                target,
+                                oov_mode,
+                                donor_state,
+                                declarative_oov_chain,
+                                oov_borrowings,
+                                oov_records=oov_records,
+                                oov_cache=oov_cache,
+                            )
+                        )
+                for cj_tok in np_conjs:
+                    if cj_tok.token_id not in visited_ids:
+                        if cc_items:
+                            core_np = core_np + cc_items
+                            cc_items = []
+                        core_np = core_np + realize_np(cj_tok, role_case, sem_role)
 
             # Adposition compensation if semantic_role isn't covered by synthetic/irregular case
             used_preposition = False
@@ -913,65 +1069,52 @@ class ConlangGenerator:
             subj_case = "Nom"
             obj_case = "Acc"
 
-        # Subject (with pro-drop check)
-        subj_phrase: list[tuple[str, str, RenderedTokenEvent]] = []
-        if subj is not None:
-            skip_pro = (
-                target.syntax.pro_drop
-                and subj.pos == "PRON"
-                and subj.features.get("Focus") != "Contrastive"
-            )
-            if skip_pro:
-                visited_ids.add(subj.token_id)
+        # Recursive clause realiser supporting main, ccomp/xcomp, advcl, acl:relcl, conj/cc (E1-6)
+        def _need_resumptive(rel_role: str) -> bool:
+            cutoff = target.syntax.resumptive_cutoff
+            if cutoff == "none":
+                return False
+            if cutoff == "all":
+                return True
+            if cutoff == "direct_object":
+                return rel_role in {"direct_object", "oblique"}
+            return rel_role == "oblique"
+
+        def _make_resumptive_pron(head_tok: TokenIR, case_name: str) -> list[tuple[str, str, RenderedTokenEvent]]:
+            g_val = head_tok.features.get("Gender")
+            n_val = head_tok.features.get("Number", "Sing")
+            if n_val in {"Plur", "Dual", "Trial", "Paucal"}:
+                p_cid = "they|PRON"
+            elif g_val == "Fem":
+                p_cid = "she|PRON"
+            elif g_val == "Masc":
+                p_cid = "he|PRON"
             else:
-                subj_phrase = realize_np(subj, subj_case)
-
-        if obj is not None and absorb_refl_obj:
-            visited_ids.add(obj.token_id)
-            obj_phrase: list[tuple[str, str, RenderedTokenEvent]] = []
-        else:
-            obj_phrase = realize_np(obj, obj_case) if obj is not None else []
-
-        # Predicate complements (copular acomp/attr/oprd) with subject agreement (C1-5)
-        subj_agree_feats: dict[str, str] = {}
-        if subj is not None:
-            sc_map = {**(subj_lex.inherent_features if subj_lex else {}), **subj.features}
-            for agr_k in ("Gender", "NounClass", "Animacy", "Number"):
-                if agr_k in sc_map:
-                    subj_agree_feats[agr_k] = sc_map[agr_k]
-
-        comp_phrases: list[tuple[str, str, RenderedTokenEvent]] = []
-        for t in ir.tokens:
-            if t.head_id == root.token_id and t.dep_rel in {"acomp", "attr", "oprd"}:
-                if t.pos in {"NOUN", "PRON", "PROPN"}:
-                    comp_phrases.extend(realize_np(t, subj_case))
-                else:
-                    visited_ids.add(t.token_id)
-                    c_feats = {**subj_agree_feats, "Case": subj_case} if t.pos == "ADJ" else {}
-                    comp_phrases.append(
-                        self._render_token(
-                            t,
-                            c_feats,
-                            target,
-                            oov_mode,
-                            donor_state,
-                            declarative_oov_chain,
-                            oov_borrowings,
-                            oov_records=oov_records,
-                            oov_cache=oov_cache,
-                        )
-                    )
-
-        # Obliques, vocatives & iobjs
-        obl_phrases: list[tuple[str, str, RenderedTokenEvent]] = []
-        for t in ir.tokens:
-            if t.head_id == root.token_id and t.dep_rel in {"iobj", "obl", "vocative"}:
-                if t.dep_rel == "vocative":
-                    role = "Vocative"
-                else:
-                    role = t.semantic_role or ("Recipient" if t.dep_rel == "iobj" else "Location")
-                c_name = _pick_case_for_role(role, t.pos)
-                obl_phrases.extend(realize_np(t, c_name, role))
+                p_cid = "it|PRON"
+            if not target.find_lexemes_by_concept(p_cid, pos="PRON"):
+                for fallback_cid in ("he|PRON", "she|PRON", "it|PRON", "they|PRON"):
+                    if target.find_lexemes_by_concept(fallback_cid, pos="PRON"):
+                        p_cid = fallback_cid
+                        break
+            rt = TokenIR(
+                token_id=-99,
+                concept_id=p_cid,
+                pos="PRON",
+                features={"Person": "3", "Number": n_val, "Case": case_name},
+            )
+            return [
+                self._render_token(
+                    rt,
+                    {"Person": "3", "Number": n_val, "Case": case_name},
+                    target,
+                    oov_mode,
+                    donor_state,
+                    declarative_oov_chain,
+                    oov_borrowings,
+                    oov_records=oov_records,
+                    oov_cache=oov_cache,
+                )
+            ]
 
         # Adverbs modifying verb (preserving nested advmod chains such as "over there")
         def realize_adv(tok: TokenIR) -> list[tuple[str, str, RenderedTokenEvent]]:
@@ -1002,6 +1145,387 @@ class ConlangGenerator:
             for m in sorted(post_mods, key=lambda x: x.token_id):
                 items.extend(realize_adv(m))
             return items
+
+        def realize_clause(
+            c_root: TokenIR,
+            *,
+            is_main: bool = False,
+            rel_head: TokenIR | None = None,
+            main_parts: tuple[
+                list[tuple[str, str, RenderedTokenEvent]],
+                list[tuple[str, str, RenderedTokenEvent]],
+                list[tuple[str, str, RenderedTokenEvent]],
+                list[tuple[str, str, RenderedTokenEvent]],
+                list[tuple[str, str, RenderedTokenEvent]],
+                list[tuple[str, str, RenderedTokenEvent]],
+            ]
+            | None = None,
+        ) -> list[tuple[str, str, RenderedTokenEvent]]:
+            visited_ids.add(c_root.token_id)
+            c_children = [c for c in ir.children_of(c_root.token_id) if c.token_id not in visited_ids]
+            c_marks = [c for c in c_children if c.dep_rel == "mark"]
+            c_subj = next((c for c in c_children if c.dep_rel in {"nsubj", "nsubj:pass"}), None)
+            c_obj = next((c for c in c_children if c.dep_rel == "obj"), None)
+            c_comps = [c for c in c_children if c.dep_rel in {"acomp", "attr", "oprd"}]
+            c_obls = [c for c in c_children if c.dep_rel in {"iobj", "obl", "vocative"}]
+            c_advs = [c for c in c_children if c.dep_rel == "advmod"]
+            c_modals = [c for c in c_children if c.dep_rel == "aux" and c.pos == "AUX"]
+            c_ccomps = [c for c in c_children if c.dep_rel in {"ccomp", "xcomp"}]
+            c_advcls = [c for c in c_children if c.dep_rel == "advcl"]
+            c_conjs = [c for c in c_children if c.dep_rel == "conj" and c.pos in {"VERB", "AUX"}]
+            c_ccs = [c for c in c_children if c.dep_rel == "cc"]
+
+            # Subordinator / complementiser markers (keep 'that', 'because', 'if', 'when', etc.)
+            mark_items: list[tuple[str, str, RenderedTokenEvent]] = []
+            for mk in c_marks:
+                visited_ids.add(mk.token_id)
+                if mk.concept_id == "to|PART" and c_root.dep_rel == "xcomp":
+                    continue
+                mark_items.append(
+                    self._render_token(
+                        mk,
+                        {},
+                        target,
+                        oov_mode,
+                        donor_state,
+                        declarative_oov_chain,
+                        oov_borrowings,
+                        oov_records=oov_records,
+                        oov_cache=oov_cache,
+                    )
+                )
+
+            c_vf = verb_features if is_main else dict(c_root.features)
+            c_subj_lex = (
+                self._resolve_lexeme(c_subj, dict(c_subj.features), target) if c_subj is not None else None
+            )
+            if not is_main:
+                if c_subj is not None:
+                    if "Person" in c_subj.features:
+                        c_vf["Person"] = c_subj.features["Person"]
+                    elif c_subj.pos in {"NOUN", "PROPN"}:
+                        c_vf.setdefault("Person", "3")
+                    if "Number" in c_subj.features:
+                        c_vf["Number"] = c_subj.features["Number"]
+                c_vf.setdefault("Person", "3")
+                c_vf.setdefault("Number", "Sing")
+                c_vf.setdefault("Tense", "Pres")
+
+            if is_main and main_parts is not None:
+                c_subj_case, c_obj_case = subj_case, obj_case
+                c_subj_phrase, c_obj_phrase = main_parts[0], main_parts[1]
+            else:
+                if target.syntax.alignment == "erg_abs":
+                    c_subj_case = "Erg" if c_obj is not None else "Abs"
+                    c_obj_case = "Abs"
+                else:
+                    c_subj_case = "Nom"
+                    c_obj_case = "Acc"
+
+                # Handle relativiser / resumptive cutoff (Keenan-Comrie) inside acl:relcl
+                rel_gap_role = "subject"
+                if rel_head is not None and c_subj is not None and c_subj.features.get("PronType") == "Rel":
+                    rel_gap_role = "subject"
+                    visited_ids.add(c_subj.token_id)
+                    c_subj_phrase = (
+                        _make_resumptive_pron(rel_head, c_subj_case)
+                        if _need_resumptive("subject")
+                        else []
+                    )
+                elif c_subj is not None:
+                    skip_p = (
+                        target.syntax.pro_drop
+                        and c_subj.pos == "PRON"
+                        and c_subj.features.get("Focus") != "Contrastive"
+                    )
+                    if skip_p:
+                        visited_ids.add(c_subj.token_id)
+                        c_subj_phrase = []
+                    else:
+                        c_subj_phrase = realize_np(c_subj, c_subj_case)
+                else:
+                    c_subj_phrase = []
+
+                if rel_head is not None and c_obj is not None and c_obj.features.get("PronType") == "Rel":
+                    rel_gap_role = "direct_object"
+                    visited_ids.add(c_obj.token_id)
+                    c_obj_phrase = (
+                        _make_resumptive_pron(rel_head, c_obj_case)
+                        if _need_resumptive("direct_object")
+                        else []
+                    )
+                elif c_obj is not None:
+                    c_obj_phrase = realize_np(c_obj, c_obj_case)
+                else:
+                    c_obj_phrase = []
+
+                if rel_head is not None and rel_gap_role == "subject":
+                    for ob in c_obls:
+                        if ob.features.get("PronType") == "Rel":
+                            rel_gap_role = "oblique"
+                            visited_ids.add(ob.token_id)
+                            if _need_resumptive("oblique"):
+                                c_role = ob.semantic_role or "Location"
+                                c_obls = [x for x in c_obls if x.token_id != ob.token_id]
+                                c_obj_phrase = c_obj_phrase + _make_resumptive_pron(
+                                    rel_head, _pick_case_for_role(c_role, ob.pos)
+                                )
+                            break
+
+            # Clausal complements (ccomp/xcomp) fit inside the O slot
+            ccomp_items: list[tuple[str, str, RenderedTokenEvent]] = []
+            for cc_cl in c_ccomps:
+                if cc_cl.token_id not in visited_ids:
+                    ccomp_items.extend(realize_clause(cc_cl, is_main=False))
+
+            # Complements (with Degree/Stassen support on ADJ acomp)
+            c_subj_agree: dict[str, str] = {}
+            if c_subj is not None:
+                sc_m = {**(c_subj_lex.inherent_features if c_subj_lex else {}), **c_subj.features}
+                for ak in ("Gender", "NounClass", "Animacy", "Number"):
+                    if ak in sc_m:
+                        c_subj_agree[ak] = sc_m[ak]
+
+            c_comp_phrases: list[tuple[str, str, RenderedTokenEvent]] = []
+            if is_main and main_parts is not None:
+                c_comp_phrases = main_parts[2]
+            else:
+                for ct in c_comps:
+                    if ct.pos in {"NOUN", "PRON", "PROPN"}:
+                        c_comp_phrases.extend(realize_np(ct, c_subj_case))
+                    else:
+                        cf = {**c_subj_agree, "Case": c_subj_case} if ct.pos == "ADJ" else {}
+                        c_comp_phrases.extend(realize_mod_with_degree(ct, cf))
+
+            c_obl_phrases: list[tuple[str, str, RenderedTokenEvent]] = []
+            if is_main and main_parts is not None:
+                c_obl_phrases = main_parts[3]
+            else:
+                for ot in c_obls:
+                    if ot.token_id in visited_ids:
+                        continue
+                    role_o = "Vocative" if ot.dep_rel == "vocative" else (
+                        ot.semantic_role or ("Recipient" if ot.dep_rel == "iobj" else "Location")
+                    )
+                    c_obl_phrases.extend(realize_np(ot, _pick_case_for_role(role_o, ot.pos), role_o))
+
+            c_adv_items: list[tuple[str, str, RenderedTokenEvent]] = []
+            if is_main and main_parts is not None:
+                c_adv_items = main_parts[4]
+            else:
+                for av in c_advs:
+                    if av.token_id not in visited_ids:
+                        c_adv_items.extend(realize_adv(av))
+
+            if is_main and main_parts is not None:
+                c_verb_phrase = main_parts[5]
+            else:
+                for ma in c_modals:
+                    visited_ids.add(ma.token_id)
+                c_verb_phrase = self._render_verb_cluster(
+                    c_root,
+                    c_vf,
+                    target,
+                    oov_mode,
+                    donor_state,
+                    declarative_oov_chain,
+                    oov_borrowings,
+                    oov_records=oov_records,
+                    oov_cache=oov_cache,
+                    modal_auxs=c_modals,
+                )
+
+            eff_obj = (c_obj_phrase + ccomp_items) if (c_obj_phrase or ccomp_items) else c_comp_phrases
+
+            # Polar question inversion strategy (E1-6)
+            if (
+                is_main
+                and ir.question_type == "polar"
+                and target.syntax.polar_q_strategy == "inversion"
+            ):
+                local_items: list[tuple[str, str, RenderedTokenEvent]] = (
+                    c_verb_phrase + c_subj_phrase + eff_obj
+                )
+            else:
+                order_s = target.syntax.clause_order
+                cmap = {"S": c_subj_phrase, "O": eff_obj, "V": c_verb_phrase}
+                local_items = []
+                for ch in order_s:
+                    local_items.extend(cmap.get(ch, []))
+
+            if (c_obj_phrase or ccomp_items) and c_comp_phrases:
+                local_items.extend(c_comp_phrases)
+            local_items.extend(c_obl_phrases)
+            local_items.extend(c_adv_items)
+
+            # Subordinate adverbial clauses (advcl)
+            for avcl in c_advcls:
+                if avcl.token_id not in visited_ids:
+                    local_items.extend(realize_clause(avcl, is_main=False))
+
+            # Wh-fronting strategy (E1-6)
+            if is_main and ir.question_type == "wh" and target.syntax.wh_strategy == "fronting":
+                wh_items = [
+                    it
+                    for it in local_items
+                    if it[2].concept_id.split("|", 1)[0].lower() in {
+                        "who", "what", "where", "when", "why", "how", "which", "whom", "whose"
+                    }
+                ]
+                if wh_items:
+                    wh_set = {id(it) for it in wh_items}
+                    local_items = wh_items + [it for it in local_items if id(it) not in wh_set]
+
+            # Polar question particle strategy (E1-6)
+            if is_main and ir.question_type == "polar" and not self._paradigm_has_feature(
+                target, "VERB", "Mood", "Int"
+            ):
+                strat_q = target.syntax.polar_q_strategy
+                if strat_q in {"particle_initial", "particle_final"}:
+                    q_ref = target.syntax.analytic_markers.get("Mood=Int", "q_part|PART")
+                    q_lex = target.find_lexeme_by_id_or_concept(q_ref)
+                    if q_lex is not None:
+                        q_surf = render_lexeme_surface(target, q_lex, {}, q_lex.ipa)
+                        q_item = (
+                            q_surf,
+                            "".join(q_lex.ipa),
+                            RenderedTokenEvent(
+                                surface=q_surf,
+                                ipa="".join(q_lex.ipa),
+                                concept_id="Mood=Int",
+                                pos=q_lex.pos,
+                                root_label="Q",
+                                feature_tags=[],
+                                is_analytic_marker=True,
+                            ),
+                        )
+                        if strat_q == "particle_initial":
+                            local_items = [q_item] + local_items
+                        else:
+                            local_items = local_items + [q_item]
+
+            # Dedicated prohibitive particle when requested (E1-6)
+            if is_main and ir.is_prohibitive and target.syntax.prohibitive_strategy == "dedicated_particle":
+                proh_ref = target.syntax.analytic_markers.get("Mood=Imp|Polarity=Neg")
+                if proh_ref:
+                    p_lex = target.find_lexeme_by_id_or_concept(proh_ref)
+                    if p_lex is not None:
+                        p_surf = render_lexeme_surface(target, p_lex, {}, p_lex.ipa)
+                        p_item = (
+                            p_surf,
+                            "".join(p_lex.ipa),
+                            RenderedTokenEvent(
+                                surface=p_surf,
+                                ipa="".join(p_lex.ipa),
+                                concept_id="Mood=Imp|Polarity=Neg",
+                                pos=p_lex.pos,
+                                root_label="PROH",
+                                feature_tags=[],
+                                is_analytic_marker=True,
+                            ),
+                        )
+                        local_items = [p_item] + [it for it in local_items if it[2].root_label != "NEG"]
+
+            if mark_items:
+                local_items = mark_items + local_items
+
+            # Coordinated clauses (conj + cc) using Coord=Clause or cc token (E1-6)
+            if c_conjs:
+                cc_cl_items: list[tuple[str, str, RenderedTokenEvent]] = []
+                for cc_tok in c_ccs:
+                    visited_ids.add(cc_tok.token_id)
+                    cl_coord_ref = target.syntax.analytic_markers.get("Coord=Clause")
+                    cc_cl_lex = (
+                        target.find_lexeme_by_id_or_concept(cl_coord_ref, pos="CCONJ")
+                        if cl_coord_ref
+                        else None
+                    )
+                    if cc_cl_lex is not None:
+                        cl_surf = render_lexeme_surface(target, cc_cl_lex, {}, cc_cl_lex.ipa)
+                        cc_cl_items.append(
+                            (
+                                cl_surf,
+                                "".join(cc_cl_lex.ipa),
+                                RenderedTokenEvent(
+                                    surface=cl_surf,
+                                    ipa="".join(cc_cl_lex.ipa),
+                                    concept_id="Coord=Clause",
+                                    pos=cc_cl_lex.pos,
+                                    root_label="AND",
+                                    feature_tags=[],
+                                    is_analytic_marker=True,
+                                ),
+                            )
+                        )
+                    else:
+                        cc_cl_items.append(
+                            self._render_token(
+                                cc_tok,
+                                {},
+                                target,
+                                oov_mode,
+                                donor_state,
+                                declarative_oov_chain,
+                                oov_borrowings,
+                                oov_records=oov_records,
+                                oov_cache=oov_cache,
+                            )
+                        )
+                for cj_cl in c_conjs:
+                    if cj_cl.token_id not in visited_ids:
+                        if cc_cl_items:
+                            local_items = local_items + cc_cl_items
+                            cc_cl_items = []
+                        local_items = local_items + realize_clause(cj_cl, is_main=False)
+
+            return local_items
+
+        # Subject & object resolved in original order (subj -> obj -> comp -> obl -> adv -> verb)
+        subj_phrase: list[tuple[str, str, RenderedTokenEvent]] = []
+        if subj is not None:
+            skip_pro = (
+                target.syntax.pro_drop
+                and subj.pos == "PRON"
+                and subj.features.get("Focus") != "Contrastive"
+            )
+            if skip_pro:
+                visited_ids.add(subj.token_id)
+            else:
+                subj_phrase = realize_np(subj, subj_case)
+
+        if obj is not None and absorb_refl_obj:
+            visited_ids.add(obj.token_id)
+            obj_phrase: list[tuple[str, str, RenderedTokenEvent]] = []
+        else:
+            obj_phrase = realize_np(obj, obj_case) if obj is not None else []
+
+        # Predicate complements (copular acomp/attr/oprd) with subject agreement (C1-5, E1-5)
+        subj_agree_feats: dict[str, str] = {}
+        if subj is not None:
+            sc_map = {**(subj_lex.inherent_features if subj_lex else {}), **subj.features}
+            for agr_k in ("Gender", "NounClass", "Animacy", "Number"):
+                if agr_k in sc_map:
+                    subj_agree_feats[agr_k] = sc_map[agr_k]
+
+        comp_phrases: list[tuple[str, str, RenderedTokenEvent]] = []
+        for t in ir.tokens:
+            if t.head_id == root.token_id and t.dep_rel in {"acomp", "attr", "oprd"}:
+                if t.pos in {"NOUN", "PRON", "PROPN"}:
+                    comp_phrases.extend(realize_np(t, subj_case))
+                else:
+                    c_feats = {**subj_agree_feats, "Case": subj_case} if t.pos == "ADJ" else {}
+                    comp_phrases.extend(realize_mod_with_degree(t, c_feats))
+
+        # Obliques, vocatives & iobjs
+        obl_phrases: list[tuple[str, str, RenderedTokenEvent]] = []
+        for t in ir.tokens:
+            if t.head_id == root.token_id and t.dep_rel in {"iobj", "obl", "vocative"}:
+                if t.dep_rel == "vocative":
+                    role = "Vocative"
+                else:
+                    role = t.semantic_role or ("Recipient" if t.dep_rel == "iobj" else "Location")
+                c_name = _pick_case_for_role(role, t.pos)
+                obl_phrases.extend(realize_np(t, c_name, role))
 
         adv_items: list[tuple[str, str, RenderedTokenEvent]] = []
         for t in ir.tokens:
@@ -1037,17 +1561,12 @@ class ConlangGenerator:
             modal_auxs=modal_auxs,
         )
 
-        # Order clause constituents according to clause_order
-        order_str = target.syntax.clause_order
-        effective_obj = obj_phrase if obj_phrase else comp_phrases
-        constituent_map = {"S": subj_phrase, "O": effective_obj, "V": verb_phrase}
-        clause_items: list[tuple[str, str, RenderedTokenEvent]] = []
-        for ch in order_str:
-            clause_items.extend(constituent_map.get(ch, []))
-        if obj_phrase and comp_phrases:
-            clause_items.extend(comp_phrases)
-        clause_items.extend(obl_phrases)
-        clause_items.extend(adv_items)
+        # Order main clause (and recursively embedded/coordinated clauses)
+        clause_items: list[tuple[str, str, RenderedTokenEvent]] = realize_clause(
+            root,
+            is_main=True,
+            main_parts=(subj_phrase, obj_phrase, comp_phrases, obl_phrases, adv_items, verb_phrase),
+        )
 
         # Top-down zero-drop safety sweep: render parents before dependents (prevents duplicate compounds)
         while True:
@@ -1295,6 +1814,12 @@ class ConlangGenerator:
             for dim_key in ("Voice", "Aspect", "Mood"):
                 dim_val = verb_features.get(dim_key)
                 if not dim_val or (dim_key == "Mood" and dim_val == "Ind"):
+                    continue
+                if (
+                    dim_key == "Mood"
+                    and dim_val == "Int"
+                    and target.syntax.polar_q_strategy in {"particle_initial", "particle_final"}
+                ):
                     continue
                 marker_key = f"{dim_key}={dim_val}"
                 if marker_key in target.syntax.analytic_markers and not self._paradigm_has_feature(

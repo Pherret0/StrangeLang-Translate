@@ -229,6 +229,8 @@ class ReverseIndex(BaseModel):
             pref_slots: dict[int, list[tuple[str, dict[str, str]]]] = {}
             suf_slots: dict[int, list[tuple[str, dict[str, str]]]] = {}
             inf_rules: list[tuple[str, dict[str, str]]] = []
+            circ_rules: list[tuple[str, str, dict[str, str]]] = []
+            redup_rules: list[tuple[str, str, dict[str, str]]] = []
             for aff in par.affixes:
                 aff_o = _norm(source.phonology.ipa_to_orthography(aff.ipa)) if aff.ipa else ""
                 if aff.position == "prefix":
@@ -237,6 +239,21 @@ class ReverseIndex(BaseModel):
                     suf_slots.setdefault(aff.slot, []).append((aff_o, dict(aff.features)))
                 elif aff.position == "infix" and aff_o:
                     inf_rules.append((aff_o, dict(aff.features)))
+                elif aff.position == "circumfix":
+                    suf_o = (
+                        _norm(source.phonology.ipa_to_orthography(aff.circumfix_suffix_ipa))
+                        if aff.circumfix_suffix_ipa
+                        else ""
+                    )
+                    if aff_o or suf_o:
+                        circ_rules.append((aff_o, suf_o, dict(aff.features)))
+                elif aff.position == "reduplication" and aff.redup_mode:
+                    lnk_o = (
+                        _norm(source.phonology.ipa_to_orthography(aff.redup_linker_ipa))
+                        if aff.redup_linker_ipa
+                        else ""
+                    )
+                    redup_rules.append((aff.redup_mode, lnk_o, dict(aff.features)))
 
             # Order outer -> inner for peeling
             pref_order = [pref_slots[k] for k in sorted(pref_slots.keys(), reverse=True)]
@@ -271,14 +288,58 @@ class ReverseIndex(BaseModel):
                         )
                     )
 
-            def _peel_infixes(cur: str, feats: dict[str, str]) -> None:
+            def _peel_redup(cur: str, feats: dict[str, str]) -> None:
                 _verify_stem(cur, feats)
+                for r_mode, lnk_o, r_feats in redup_rules:
+                    if any(k in feats and feats[k] != v for k, v in r_feats.items()):
+                        continue
+                    rf = {**feats, **r_feats}
+                    if r_mode == "full":
+                        if lnk_o:
+                            parts = cur.split(lnk_o, 1)
+                            if len(parts) == 2 and parts[0] and parts[0] == parts[1]:
+                                _verify_stem(parts[0], rf)
+                        elif len(cur) % 2 == 0 and cur[: len(cur) // 2] == cur[len(cur) // 2 :]:
+                            _verify_stem(cur[: len(cur) // 2], rf)
+                    elif r_mode in {"cv_prefix", "cvc_prefix"}:
+                        for cut in range(1, min(len(cur), 6)):
+                            if lnk_o:
+                                if cur[cut:].startswith(lnk_o):
+                                    stem_cand = cur[cut + len(lnk_o) :]
+                                    if stem_cand and stem_cand.startswith(cur[:cut]):
+                                        _verify_stem(stem_cand, rf)
+                            else:
+                                stem_cand = cur[cut:]
+                                if stem_cand and stem_cand.startswith(cur[:cut]):
+                                    _verify_stem(stem_cand, rf)
+                    elif r_mode in {"cv_suffix", "cvc_suffix"}:
+                        for cut in range(1, min(len(cur), 6)):
+                            tail = cur[-cut:]
+                            head = cur[:-cut]
+                            if lnk_o and head.endswith(lnk_o):
+                                head = head[: -len(lnk_o)]
+                            if head and head.endswith(tail):
+                                _verify_stem(head, rf)
+
+            def _peel_circumfixes(cur: str, feats: dict[str, str]) -> None:
+                _peel_redup(cur, feats)
+                for pref_o, suf_o, c_feats in circ_rules:
+                    if any(k in feats and feats[k] != v for k, v in c_feats.items()):
+                        continue
+                    if (not pref_o or cur.startswith(pref_o)) and (not suf_o or cur.endswith(suf_o)):
+                        inner_start = len(pref_o)
+                        inner_end = len(cur) - len(suf_o) if suf_o else len(cur)
+                        if inner_end > inner_start:
+                            _peel_redup(cur[inner_start:inner_end], {**feats, **c_feats})
+
+            def _peel_infixes(cur: str, feats: dict[str, str]) -> None:
+                _peel_circumfixes(cur, feats)
                 for inf_o, inf_f in inf_rules:
                     if any(k in feats and feats[k] != v for k, v in inf_f.items()):
                         continue
                     idx_i = cur.find(inf_o, 1)
                     while idx_i != -1 and idx_i + len(inf_o) < len(cur):
-                        _verify_stem(cur[:idx_i] + cur[idx_i + len(inf_o) :], {**feats, **inf_f})
+                        _peel_circumfixes(cur[:idx_i] + cur[idx_i + len(inf_o) :], {**feats, **inf_f})
                         idx_i = cur.find(inf_o, idx_i + 1)
 
             budget = [0]
@@ -484,6 +545,13 @@ class ConlangAnalyser:
             elif mk.startswith("Voice="):
                 verb_extra_feats["Voice"] = mk.split("=", 1)[1]
                 absorbed.add(i)
+            elif mk.startswith("Degree="):
+                for step in (1, -1):
+                    tn = i + step
+                    if 0 <= tn < len(raw_words) and any(c.pos in {"ADJ", "ADV"} for c in per_tok_cands[tn]):
+                        np_extra_feats.setdefault(tn, {})["Degree"] = mk.split("=", 1)[1]
+                        absorbed.add(i)
+                        break
             elif mk.startswith("Definiteness="):
                 step = 1 if source.syntax.det_noun_order == "det_noun" else -1
                 target_n = i + step
@@ -502,7 +570,7 @@ class ConlangAnalyser:
                     adp_cid = marker_cands[0].concept_id
                     if adp_cid.endswith("|ADP"):
                         adp_lemma = adp_cid.split("|", 1)[0]
-                        if adp_lemma in {"in", "at", "on", "to", "for", "from", "with", "of"}:
+                        if adp_lemma in {"in", "at", "on", "to", "for", "from", "with", "of", "than"}:
                             np_extra_feats.setdefault(target_n, {})["Prep"] = adp_lemma
                     absorbed.add(i)
 
@@ -595,26 +663,54 @@ class ConlangAnalyser:
                         )
                     )
 
-        # 4. Build TokenIRs and resolve nsubj / obj / adj / poss / det / obl dependencies
+        # 4. Build TokenIRs and resolve nsubj / obj / adj / nummod / poss / det / obl / recursive clauses
         kept_indices = [i for i in range(len(raw_words)) if i not in absorbed]
         orig_to_new = {orig: new_i for new_i, orig in enumerate(kept_indices)}
         new_root = orig_to_new.get(verb_idx, 0)
 
+        # Identify secondary clause verb heads for multi-clause recursion (E1-6)
+        extra_verb_indices = [
+            i for i in kept_indices if i != verb_idx and chosen_readings[i].pos == "VERB"
+        ]
+        all_clause_verbs = sorted([verb_idx, *extra_verb_indices])
+
+        def _owning_verb(pos_i: int) -> int:
+            if not extra_verb_indices:
+                return verb_idx
+            # Pick nearest preceding clause verb when separated by CCONJ/SCONJ, else closest clause verb
+            prev_vs = [v for v in all_clause_verbs if v < pos_i]
+            next_vs = [v for v in all_clause_verbs if v > pos_i]
+            for v in prev_vs:
+                if any(
+                    chosen_readings[k].pos in {"CCONJ", "SCONJ"}
+                    for k in kept_indices
+                    if v < k < pos_i
+                ):
+                    return prev_vs[-1]
+            if prev_vs and next_vs:
+                return prev_vs[-1] if (pos_i - prev_vs[-1]) <= (next_vs[0] - pos_i) else next_vs[0]
+            return prev_vs[-1] if prev_vs else (next_vs[0] if next_vs else verb_idx)
+
         core_args: list[int] = []
         obl_args: list[int] = []
         adj_indices: list[int] = []
+        num_indices: list[int] = []
         poss_indices: list[int] = []
         det_indices: list[int] = []
         for orig in kept_indices:
-            if orig == verb_idx:
+            if orig == verb_idx or orig in extra_verb_indices:
                 continue
             r = chosen_readings[orig]
-            if np_roles.get(orig) == "Possessor" or r.features.get("Case") == "Gen":
+            if np_roles.get(orig) == "Standard":
+                obl_args.append(orig)
+            elif np_roles.get(orig) == "Possessor" or r.features.get("Case") == "Gen":
                 poss_indices.append(orig)
             elif orig in np_roles or r.features.get("Case") in {"Dat", "Loc", "Abl", "Ins"}:
                 obl_args.append(orig)
             elif r.pos == "DET":
                 det_indices.append(orig)
+            elif r.pos == "NUM":
+                num_indices.append(orig)
             elif r.pos in {"NOUN", "PRON", "PROPN"}:
                 core_args.append(orig)
             elif r.pos == "ADJ":
@@ -689,6 +785,41 @@ class ConlangAnalyser:
             cands_before = [k for k in core_args + obl_args if k < orig]
             return cands_before[-1] if cands_before else verb_idx
 
+        # Map secondary verbs to clause dep_rel (conj / ccomp / advcl / acl:relcl) (E1-6)
+        extra_verb_attach: dict[int, tuple[int, str]] = {}
+        marker_attach: dict[int, tuple[int, str]] = {}
+        for ev_idx in extra_verb_indices:
+            preceding = [k for k in kept_indices if k < ev_idx]
+            prev_cc = next(
+                (k for k in reversed(preceding) if chosen_readings[k].pos == "CCONJ" and k >= (verb_idx if verb_idx < ev_idx else 0)),
+                None,
+            )
+            prev_sc = next(
+                (k for k in reversed(preceding) if chosen_readings[k].pos == "SCONJ" and k >= (verb_idx if verb_idx < ev_idx else 0)),
+                None,
+            )
+            prev_rel = next(
+                (k for k in reversed(preceding) if chosen_readings[k].features.get("PronType") == "Rel"),
+                None,
+            )
+            if prev_sc is not None and (prev_cc is None or prev_sc > prev_cc):
+                sc_lem = chosen_readings[prev_sc].concept_id.split("|", 1)[0].lower()
+                rel_kind = "ccomp" if sc_lem == "that" else "advcl"
+                extra_verb_attach[ev_idx] = (verb_idx, rel_kind)
+                marker_attach[prev_sc] = (ev_idx, "mark")
+            elif prev_cc is not None:
+                extra_verb_attach[ev_idx] = (verb_idx, "conj")
+                marker_attach[prev_cc] = (ev_idx, "cc")
+            elif prev_rel is not None:
+                host_n = max((n for n in core_args + obl_args if n < prev_rel), default=verb_idx)
+                extra_verb_attach[ev_idx] = (host_n, "acl:relcl")
+            else:
+                host_n = max((n for n in core_args + obl_args if n < ev_idx), default=None)
+                if host_n is not None:
+                    extra_verb_attach[ev_idx] = (host_n, "acl:relcl")
+                else:
+                    extra_verb_attach[ev_idx] = (verb_idx, "ccomp")
+
         ir_tokens: list[TokenIR] = []
         for orig in kept_indices:
             new_id = orig_to_new[orig]
@@ -699,11 +830,19 @@ class ConlangAnalyser:
                 feats.update(verb_extra_feats)
                 head_id = -1
                 dep_rel = "root"
+            elif orig in extra_verb_attach:
+                h_orig, d_rel = extra_verb_attach[orig]
+                head_id = orig_to_new.get(h_orig, new_root)
+                dep_rel = d_rel
+            elif orig in marker_attach:
+                h_orig, d_rel = marker_attach[orig]
+                head_id = orig_to_new.get(h_orig, new_root)
+                dep_rel = d_rel
             elif orig == nsubj_orig:
-                head_id = new_root
+                head_id = orig_to_new.get(_owning_verb(orig), new_root) if extra_verb_indices else new_root
                 dep_rel = "nsubj"
             elif orig == obj_orig:
-                head_id = new_root
+                head_id = orig_to_new.get(_owning_verb(orig), new_root) if extra_verb_indices else new_root
                 dep_rel = "obj"
             elif orig in poss_indices:
                 prefer_before = (
@@ -716,13 +855,27 @@ class ConlangAnalyser:
             elif orig in obl_args or feats.get("Case") in {
                 "Dat", "Loc", "Abl", "Ins", "Voc", "All", "Ben", "Com", "Part", "Ess", "Perl"
             }:
-                head_id = new_root
-                if feats.get("Case") == "Voc":
-                    dep_rel = "vocative"
-                elif feats.get("Case") in {"Dat", "Ben"} or np_roles.get(orig) in {"Recipient", "Beneficiary"}:
-                    dep_rel = "iobj"
+                if np_roles.get(orig) == "Standard":
+                    adj_cand = next(
+                        (a for a in reversed(adj_indices) if a < orig),
+                        adj_indices[0] if adj_indices else None,
+                    )
+                    head_id = orig_to_new.get(adj_cand, new_root) if adj_cand is not None else new_root
+                    dep_rel = "obl:cmp"
                 else:
-                    dep_rel = "obl"
+                    head_id = orig_to_new.get(_owning_verb(orig), new_root) if extra_verb_indices else new_root
+                    if feats.get("Case") == "Voc":
+                        dep_rel = "vocative"
+                    elif feats.get("Case") in {"Dat", "Ben"} or np_roles.get(orig) in {"Recipient", "Beneficiary"}:
+                        dep_rel = "iobj"
+                    else:
+                        dep_rel = "obl"
+            elif orig in num_indices:
+                host_orig = _find_host_noun(
+                    orig, prefer_before=(source.syntax.num_noun_order == "noun_num")
+                )
+                head_id = orig_to_new.get(host_orig, new_root)
+                dep_rel = "nummod" if host_orig != verb_idx else "obl"
             elif orig in adj_indices:
                 target_noun = orig + 1 if source.syntax.adj_noun_order == "adj_noun" else orig - 1
                 head_id = orig_to_new.get(target_noun, new_root)
@@ -734,7 +887,7 @@ class ConlangAnalyser:
                 head_id = orig_to_new.get(host_orig, new_root)
                 dep_rel = "det" if host_orig != verb_idx else "obl"
             else:
-                head_id = new_root
+                head_id = orig_to_new.get(_owning_verb(orig), new_root) if extra_verb_indices else new_root
                 if r.pos == "AUX":
                     dep_rel = "aux"
                 elif r.pos == "ADV":
@@ -770,10 +923,22 @@ class ConlangAnalyser:
                 )
             )
 
+        _wh_words = {"who", "what", "where", "when", "why", "how", "which", "whom", "whose"}
+        root_ir = next((tk for tk in ir_tokens if tk.token_id == new_root), None)
+        has_wh_tok = any(
+            tk.features.get("PronType") == "Int"
+            or tk.concept_id.split("|", 1)[0].lower() in _wh_words
+            for tk in ir_tokens
+        )
+        is_q = punct == "?" or (root_ir is not None and root_ir.features.get("Mood") == "Int")
+        is_imp = root_ir is not None and root_ir.features.get("Mood") == "Imp"
+        is_proh = is_imp and root_ir is not None and root_ir.features.get("Polarity") == "Neg"
         sentence_ir = SentenceIR(
             tokens=ir_tokens,
             root_id=new_root,
-            sentence_type="interrogative" if punct == "?" else "declarative",
+            sentence_type="interrogative" if is_q else ("imperative" if is_imp else "declarative"),
+            question_type=("wh" if has_wh_tok else "polar") if is_q else "none",
+            is_prohibitive=is_proh,
             punctuation=punct,
             raw_text=text,
         )

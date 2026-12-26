@@ -845,7 +845,7 @@ class IPASegmenter:
     """Deterministic IPA grapheme-cluster segmenter."""
 
     @staticmethod
-    def segment(ipa_text: str) -> list[str]:
+    def segment(ipa_text: str, diphthongs: list[str] | tuple[str, ...] | set[str] | None = None) -> list[str]:
         """Split a space-delimited or contiguous IPA string into discrete phone tokens."""
         cleaned = ipa_text.strip().strip("/")
         if not cleaned:
@@ -854,8 +854,44 @@ class IPASegmenter:
             tokens: list[str] = []
             for chunk in cleaned.split():
                 tokens.extend(IPASegmenter._segment_contiguous(chunk))
-            return tokens
-        return IPASegmenter._segment_contiguous(cleaned)
+        else:
+            tokens = IPASegmenter._segment_contiguous(cleaned)
+        if diphthongs and len(tokens) >= 2:
+            pair_set: set[tuple[str, str]] = set()
+            for dp in diphthongs:
+                ds = parse_segment(dp)
+                if ds.offglide and ds.parts:
+                    pair_set.add((ds.parts[0], ds.offglide[0]))
+                elif len(ds.parts) >= 2:
+                    pair_set.add((ds.parts[0], ds.parts[1]))
+            if pair_set:
+                merged: list[str] = []
+                idx = 0
+                while idx < len(tokens):
+                    if idx + 1 < len(tokens):
+                        s1 = parse_segment(tokens[idx])
+                        s2 = parse_segment(tokens[idx + 1])
+                        if (
+                            len(s1.parts) == 1
+                            and len(s2.parts) == 1
+                            and not s1.offglide
+                            and not s2.offglide
+                            and (s1.parts[0], s2.parts[0]) in pair_set
+                        ):
+                            merged.append(
+                                s1.with_updates(
+                                    offglide=s2.parts[0] + "\u032f",
+                                    length=s2.length or s1.length,
+                                    tone=s2.tone if s2.tone is not None else s1.tone,
+                                    downstep=s1.downstep or s2.downstep,
+                                ).canonical_str(include_prosody=True)
+                            )
+                            idx += 2
+                            continue
+                    merged.append(tokens[idx])
+                    idx += 1
+                return merged
+        return tokens
 
     @staticmethod
     def _segment_contiguous(text: str) -> list[str]:
@@ -1431,7 +1467,7 @@ class WordGenConfig(BaseModel):
     root_id: str = "proto"
     require_onset: bool = False
     allow_hiatus: bool = False
-    vowel_harmony: Literal["none", "front_back", "rounding"] = "none"
+    vowel_harmony: Literal["none", "front_back", "rounding", "atr"] = "none"
     min_syllables: int = 1
     max_syllables: int = 3
     phoneme_weights: dict[str, float] = Field(default_factory=dict)
@@ -1445,11 +1481,12 @@ class PhonologyConfig(BaseModel):
     """Phonological inventory, stress rule, phonotactics, and adaptive orthography mapping."""
 
     vowels: list[str] = Field(default_factory=lambda: ["a", "e", "i", "o", "u"])
+    diphthongs: list[str] = Field(default_factory=list)
     consonants: list[str] = Field(
         default_factory=lambda: ["p", "b", "t", "d", "k", "ɡ", "m", "n", "s", "r", "l", "w", "j", "h"]
     )
 
-    @field_validator("vowels", "consonants", mode="before")
+    @field_validator("vowels", "diphthongs", "consonants", mode="before")
     @classmethod
     def _normalise_inv_phones(cls, value: Any) -> Any:
         if isinstance(value, list):
@@ -1489,6 +1526,7 @@ class PhonologyConfig(BaseModel):
     def _ortho_cache_key(self) -> tuple[Any, ...]:
         return (
             tuple(self.vowels),
+            tuple(self.diphthongs),
             tuple(self.consonants),
             self.orthography_mode,
             self.orthography_style,

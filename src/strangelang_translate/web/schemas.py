@@ -28,6 +28,10 @@ class TranslateCapabilitiesResponse(BaseModel):
     check_for_updates: bool = True
     ipa_ui_font: Literal["andika", "gentium", "system"] = "andika"
     ipa_readout_font: Literal["gentium", "andika", "system"] = "gentium"
+    show_advanced_typology: bool = False
+    enable_extipa: bool = False
+    enable_para_ipa: bool = False
+    show_rare_typology: bool = False
 
 
 class LanguageSummary(BaseModel):
@@ -77,6 +81,10 @@ class UpdatePreferenceRequest(BaseModel):
     dismissed_update_version: str | None = None
     ipa_ui_font: Literal["andika", "gentium", "system"] | None = None
     ipa_readout_font: Literal["gentium", "andika", "system"] | None = None
+    show_advanced_typology: bool | None = None
+    enable_extipa: bool | None = None
+    enable_para_ipa: bool | None = None
+    show_rare_typology: bool | None = None
 
 
 class PacksListResponse(BaseModel):

@@ -19,6 +19,7 @@ from strangelang_translate.models.morphosyntax import (
     MorphParadigm,
     affix_conditioning_matches,
     apply_infix_to_stem,
+    apply_reduplication_to_stem,
     normalise_accent_effect,
     resolve_irregular_form,
 )
@@ -433,29 +434,40 @@ def assemble_cell_with_boundaries(
     """Assemble ``(full_ipa, morpheme_boundaries, prefix_len)`` for one paradigm cell."""
     merged = {**lex.inherent_features, **bundle}
     resolved = resolve_irregular_form(lex, bundle)
+    eng = get_feature_engine()
     if resolved is not None:
         base_ipa, _, covered = resolved
         if covered == set(merged.keys()):
             return list(base_ipa), [], 0
         extra_feats = {k: v for k, v in merged.items() if k not in covered}
-        pref_rules, infix_rules, suf_rules = select_grouped_affix_rules_full(
-            paradigm, extra_feats, only_uncovered=True, stem_ipa=base_ipa
+        pref_rules, infix_rules, suf_rules, circ_rules, redup_rules = paradigm._select_all_affix_rules(
+            extra_feats, only_uncovered=True, stem_ipa=base_ipa
         )
         stem = list(base_ipa)
     else:
         stem = paradigm.extract_stem(lex)
-        pref_rules, infix_rules, suf_rules = select_grouped_affix_rules_full(
-            paradigm, merged, only_uncovered=False, stem_ipa=stem
+        pref_rules, infix_rules, suf_rules, circ_rules, redup_rules = paradigm._select_all_affix_rules(
+            merged, only_uncovered=False, stem_ipa=stem
         )
 
     stem_bnds: list[int] = []
     if infix_rules:
-        eng = get_feature_engine()
         for irule in infix_rules:
             stem, i_bnds = apply_infix_to_stem(
                 stem, irule.ipa, irule.infix_anchor, engine=eng, stress_rule=stress_rule
             )
             stem_bnds.extend(i_bnds)
+
+    red_prefs: list[list[str]] = []
+    red_sufs: list[list[str]] = []
+    for rrule in redup_rules:
+        rp, stem, rs = apply_reduplication_to_stem(
+            stem, rrule.redup_mode, engine=eng, linker_ipa=rrule.redup_linker_ipa
+        )
+        if rp:
+            red_prefs.insert(0, rp)
+        if rs:
+            red_sufs.append(rs)
 
     out: list[str] = []
     boundaries: list[int] = []
@@ -464,6 +476,16 @@ def assemble_cell_with_boundaries(
             if out:
                 boundaries.append(len(out))
             out.extend(pr.ipa)
+    for cr in reversed(circ_rules):
+        if cr.ipa:
+            if out:
+                boundaries.append(len(out))
+            out.extend(cr.ipa)
+    for rp in red_prefs:
+        if rp:
+            if out:
+                boundaries.append(len(out))
+            out.extend(rp)
     prefix_len = len(out)
     if prefix_len > 0 and stem:
         boundaries.append(prefix_len)
@@ -471,6 +493,16 @@ def assemble_cell_with_boundaries(
         boundaries.append(prefix_len + sb)
     out.extend(stem)
     stem_end_idx = len(out)
+    for rs in red_sufs:
+        if rs:
+            if out and len(out) not in boundaries:
+                boundaries.append(len(out))
+            out.extend(rs)
+    for cr in circ_rules:
+        if cr.circumfix_suffix_ipa:
+            if out and len(out) not in boundaries:
+                boundaries.append(len(out))
+            out.extend(cr.circumfix_suffix_ipa)
     for sf in suf_rules:
         if sf.ipa:
             if out and len(out) not in boundaries:

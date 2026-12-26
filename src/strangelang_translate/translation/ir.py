@@ -31,6 +31,8 @@ class SentenceIR(BaseModel):
     tokens: list[TokenIR] = Field(default_factory=list)
     root_id: int = 0
     sentence_type: Literal["declarative", "interrogative", "imperative"] = "declarative"
+    question_type: Literal["none", "polar", "wh"] = "none"
+    is_prohibitive: bool = False
     punctuation: str = "."
     raw_text: str = ""
 
@@ -42,3 +44,27 @@ class SentenceIR(BaseModel):
             if t.token_id == token_id:
                 return t
         return None
+
+    def subtree_ids(self, root_id: int) -> set[int]:
+        """Return *root_id* plus all descendant token IDs in the dependency tree."""
+        visited: set[int] = set()
+        stack = [root_id]
+        while stack:
+            cur = stack.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            for child in self.tokens:
+                if child.head_id == cur and child.token_id not in visited:
+                    stack.append(child.token_id)
+        return visited
+
+    def clause_heads(self) -> list[TokenIR]:
+        """Return all clause-level predicate heads (root plus subordinate/coordinated clauses)."""
+        return [
+            t
+            for t in self.tokens
+            if t.token_id == self.root_id
+            or t.dep_rel in {"ccomp", "xcomp", "advcl", "acl:relcl"}
+            or (t.dep_rel == "conj" and t.pos in {"VERB", "AUX"})
+        ]

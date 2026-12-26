@@ -73,6 +73,7 @@ _DEP_NORMALIZE: dict[str, str] = {
     "nsubjpass": "nsubj:pass",
     "auxpass": "aux:pass",
     "poss": "nmod:poss",
+    "relcl": "acl:relcl",
     "ROOT": "root",
 }
 
