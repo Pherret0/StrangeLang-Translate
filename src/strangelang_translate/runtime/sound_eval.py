@@ -11,6 +11,7 @@ from strangelang_translate.models.phonology import (
     PhonotacticsProfile,
     get_feature_engine,
 )
+from strangelang_translate.models.segment import parse_segment
 
 POSITIONAL_SYLLABLE_FEATURES: frozenset[str] = frozenset(
     {"onset", "coda", "nucleus", "open", "closed"}
@@ -115,11 +116,32 @@ def syllabify_phones(
     if not vowel_idxs:
         return _EMPTY_SYLLABLE_ANALYSIS
 
+    # Identify adjacent non-syllabic vowel offglides (e.g. ['p', 'a', 'ɪ̯', 'k']) so they
+    # stay part of the diphthong nucleus instead of becoming codas/onsets (B1-11).
+    offglide_of: dict[int, int] = {}
+    for v_idx in vowel_idxs:
+        nxt = v_idx + 1
+        if nxt < len(phones):
+            n_seg = parse_segment(phones[nxt])
+            if "non_syllabic" in n_seg.modifiers:
+                offglide_of[nxt] = v_idx
+        prv = v_idx - 1
+        if prv >= 0 and prv not in offglide_of:
+            p_seg = parse_segment(phones[prv])
+            if "non_syllabic" in p_seg.modifiers and prv not in vowel_idxs:
+                offglide_of[prv] = v_idx
+
     internal_boundaries: list[int] = []
     has_pt = phonotactics is not None and phonotactics.has_constraints()
     for k in range(len(vowel_idxs) - 1):
         c_start = vowel_idxs[k] + 1
         c_end = vowel_idxs[k + 1]
+        # Advance c_start past any trailing offglide attached to vowel k
+        while c_start < c_end and offglide_of.get(c_start) == vowel_idxs[k]:
+            c_start += 1
+        # Pull c_end back before any leading onglide attached to vowel k+1
+        while c_end > c_start and offglide_of.get(c_end - 1) == vowel_idxs[k + 1]:
+            c_end -= 1
         run = phones[c_start:c_end]
         if not run:
             internal_boundaries.append(c_start)
@@ -159,7 +181,7 @@ def syllabify_phones(
         internal_boundaries.append(c_start + chosen_s)
 
     onsets: set[int] = set()
-    nuclei: set[int] = set(vowel_idxs)
+    nuclei: set[int] = set(vowel_idxs) | set(offglide_of.keys())
     codas: set[int] = set()
     open_idxs: set[int] = set()
     closed_idxs: set[int] = set()
@@ -168,11 +190,15 @@ def syllabify_phones(
     for k, v_idx in enumerate(vowel_idxs):
         start = bounds_edges[k]
         end = bounds_edges[k + 1]
-        for idx in range(start, v_idx):
-            onsets.add(idx)
-        for idx in range(v_idx + 1, end):
-            codas.add(idx)
-        target_set = open_idxs if (v_idx + 1 == end) else closed_idxs
+        for idx in range(start, end):
+            if idx in nuclei:
+                continue
+            if idx < v_idx:
+                onsets.add(idx)
+            else:
+                codas.add(idx)
+        has_coda = any(idx not in nuclei and idx > v_idx for idx in range(start, end))
+        target_set = closed_idxs if has_coda else open_idxs
         for idx in range(start, end):
             target_set.add(idx)
 
@@ -209,7 +235,18 @@ def _split_top_level_tokens(expr: str) -> list[str]:
         if ch.isspace():
             i += 1
             continue
-        if ch == "[":
+        # Merge V[...] / C[...] shorthand into a single token (B1-8)
+        if ch in {"V", "C"} and i + 1 < n and expr[i + 1] == "[":
+            end = expr.find("]", i + 1)
+            if end == -1:
+                raise SoundRuleSyntaxError(f"Unclosed '[' in pattern: {expr}")
+            tok = expr[i : end + 1]
+            i = end + 1
+            if i < n and expr[i] == "*":
+                tok += "*"
+                i += 1
+            tokens.append(tok)
+        elif ch == "[":
             end = expr.find("]", i)
             if end == -1:
                 raise SoundRuleSyntaxError(f"Unclosed '[' in pattern: {expr}")
@@ -222,6 +259,8 @@ def _split_top_level_tokens(expr: str) -> list[str]:
         else:
             j = i
             while j < n and not expr[j].isspace() and expr[j] != "[":
+                if expr[j] in {"V", "C"} and j + 1 < n and expr[j + 1] == "[" and j > i:
+                    break
                 j += 1
             tokens.append(expr[i:j])
             i = j
@@ -246,14 +285,31 @@ def _parse_pattern_element(tok: str) -> PatternElement:
         return PatternElement(kind="features", features={"syl": True}, repeat_star=repeat_star)
     if tok == "C":
         return PatternElement(kind="features", features={"syl": False}, repeat_star=repeat_star)
+    if len(tok) >= 3 and tok[0] in {"V", "C"} and tok[1] == "[" and tok.endswith("]"):
+        inner = tok[2:-1].strip()
+        parts = [p.strip() for p in inner.split(",") if p.strip()]
+        if not parts or not all(p[0] in {"+", "-"} for p in parts):
+            raise SoundRuleSyntaxError(f"Expected [+feat]/[-feat] inside {tok}")
+        feats: dict[str, bool] = {"syl": tok[0] == "V"}
+        for p in parts:
+            feats[_normalise_rule_feature_key(p[1:])] = p[0] == "+"
+        return PatternElement(kind="features", features=feats, repeat_star=repeat_star)
     if tok.startswith("[") and tok.endswith("]"):
         inner = tok[1:-1].strip()
-        parts = [p.strip() for p in inner.split(",") if p.strip()]
+        if "," in inner:
+            parts = [p.strip() for p in inner.split(",") if p.strip()]
+        else:
+            parts = [p.strip() for p in inner.split() if p.strip()]
         if parts and all(p[0] in {"+", "-"} for p in parts):
-            feats: dict[str, bool] = {}
+            feats = {}
             for p in parts:
                 feats[_normalise_rule_feature_key(p[1:])] = p[0] == "+"
             return PatternElement(kind="features", features=feats, repeat_star=repeat_star)
+        # Comma-less set shorthand e.g. [ptk] -> ('p', 't', 'k') (B1-8)
+        if "," not in inner and len(parts) == 1:
+            segs = IPASegmenter.segment(parts[0])
+            if len(segs) > 1:
+                return PatternElement(kind="set", choices=tuple(segs), repeat_star=repeat_star)
         return PatternElement(kind="set", choices=tuple(parts), repeat_star=repeat_star)
     return PatternElement(kind="literal", literal=tok, repeat_star=repeat_star)
 
@@ -318,7 +374,7 @@ def _parse_pattern_sequence(expr: str) -> tuple[PatternElement, ...]:
         return ()
     out: list[PatternElement] = []
     for tok in _split_top_level_tokens(expr):
-        if tok.startswith("["):
+        if tok.startswith("[") or (len(tok) >= 3 and tok[0] in {"V", "C"} and tok[1] == "["):
             out.append(_parse_pattern_element(tok))
         else:
             out.extend(_parse_unbracketed_token(tok))
@@ -336,10 +392,48 @@ def _parse_replacement(expr: str) -> ReplacementSpec:
             feats = {_normalise_rule_feature_key(p[1:]): (p[0] == "+") for p in parts}
             return ReplacementSpec(kind="features", features=feats)
     tokens = _split_top_level_tokens(expr)
+    # Catch SPE trap e.g. 'sound a -> e [+long]' (B1-8)
+    for t in tokens:
+        if t.startswith("["):
+            raise SoundRuleSyntaxError(
+                f"Cannot mix literal segments and feature brackets on the right-hand side of '->': {expr}"
+            )
     literals: list[str] = []
     for t in tokens:
         literals.extend(IPASegmenter.segment(t) or [t])
     return ReplacementSpec(kind="literals", literals=tuple(literals))
+
+
+def _strip_paired_slashes(expr: str) -> str:
+    s = expr.strip()
+    if len(s) >= 2 and s.startswith("/") and s.endswith("/") and s.count("/") == 2:
+        return s[1:-1].strip()
+    return s
+
+
+def _split_rule_and_env(body: str) -> tuple[str, str]:
+    """Split 'LHS -> RHS / ENV' without breaking paired phoneme slashes '/p/ -> /f/' (B1-8)."""
+    if "->" not in body:
+        return body, ""
+    lhs_raw, after_arrow = body.split("->", 1)
+    # Only search for environment slash AFTER '->'
+    after_stripped = after_arrow.strip()
+    # If RHS itself is wrapped in paired slashes with no trailing env: '/f/'
+    if after_stripped.startswith("/") and after_stripped.endswith("/") and after_stripped.count("/") == 2:
+        return f"{lhs_raw.strip()} -> {after_stripped[1:-1].strip()}", ""
+    # If RHS is '/f/ / V _ V', find the closing slash of '/f/' then the env slash
+    if after_stripped.startswith("/"):
+        close_idx = after_stripped.find("/", 1)
+        if close_idx != -1:
+            rhs_clean = after_stripped[1:close_idx].strip()
+            tail = after_stripped[close_idx + 1 :].strip()
+            if tail.startswith("/"):
+                return f"{lhs_raw.strip()} -> {rhs_clean}", tail[1:].strip()
+            return f"{lhs_raw.strip()} -> {rhs_clean}", ""
+    if "/" in after_arrow:
+        rhs_part, env_part = after_arrow.split("/", 1)
+        return f"{_strip_paired_slashes(lhs_raw)} -> {rhs_part.strip()}", env_part.strip()
+    return f"{_strip_paired_slashes(lhs_raw)} -> {after_arrow.strip()}", ""
 
 
 def parse_sound_rule(line: str) -> SoundRuleAST:
@@ -348,11 +442,7 @@ def parse_sound_rule(line: str) -> SoundRuleAST:
     if not stripped.lower().startswith("sound "):
         raise SoundRuleSyntaxError(f"Only 'sound' rules are supported at runtime: {line}")
     body = stripped[len("sound") :].strip()
-    env_part = ""
-    if "/" in body:
-        rule_part, env_part = body.split("/", 1)
-    else:
-        rule_part = body
+    rule_part, env_part = _split_rule_and_env(body)
     if "->" not in rule_part:
         raise SoundRuleSyntaxError(f"Expected '->' in sound rule: {line}")
     lhs_str, rhs_str = rule_part.split("->", 1)
@@ -447,6 +537,103 @@ def compute_stressed_vowel_indices(
     return {vowel_indices[-2]}
 
 
+def _segment_matches_literal(
+    phone: str,
+    lit: str,
+    engine: FeatureEngine,
+) -> bool:
+    """Strict segmental modifier matching for literal & set elements (B1-2)."""
+    p_seg = parse_segment(phone)
+    l_seg = parse_segment(lit)
+    if p_seg.parts != l_seg.parts or p_seg.tie != l_seg.tie:
+        return False
+    if p_seg.pre_gesture != l_seg.pre_gesture or p_seg.offglide != l_seg.offglide:
+        return False
+    if p_seg.part_diacritics != l_seg.part_diacritics:
+        return False
+    if p_seg.release_mods != l_seg.release_mods:
+        return False
+
+    is_vowel = bool(engine.get_features(phone).get("syl")) and not l_seg.is_diphthong or l_seg.is_diphthong
+    if is_vowel and l_seg.parts and len(l_seg.parts) == 1:
+        # For vowels: long & nasalised match transparently when omitted on bare vowel literal,
+        # but strictly if specified on LHS (so 'sound a -> e' matches a, aː, ã, while 'sound aː -> e' only matches aː).
+        if l_seg.length and p_seg.length != l_seg.length:
+            return False
+        l_mods = set(l_seg.modifiers)
+        p_mods = set(p_seg.modifiers)
+        if "nasalised" in l_mods and "nasalised" not in p_mods:
+            return False
+        # Any other segmental modifier (creaky, breathy, devoiced, etc.) must match strictly
+        if (l_mods - {"nasalised"}) != (p_mods - {"nasalised"}):
+            return False
+    else:
+        # For consonants: EVERY segmental modifier (ʲ, ʷ, ʼ, ̥, ʰ, ˠ, ˤ, ː, etc.) must match strictly!
+        if p_seg.modifiers != l_seg.modifiers:
+            return False
+        if l_seg.length and p_seg.length != l_seg.length:
+            return False
+        if not l_seg.length and p_seg.length in {"long", "overlong"}:
+            return False
+
+    # Floating prosody (tone, downstep, stress) transparent unless specified on LHS
+    if l_seg.tone is not None and p_seg.tone != l_seg.tone:
+        return False
+    if l_seg.downstep and not p_seg.downstep:
+        return False
+    if l_seg.stress and p_seg.stress != l_seg.stress:
+        return False
+    return True
+
+
+def _preserve_prosody_on_literal(
+    src_phone: str,
+    lhs_lit: str | None,
+    dst_lit: str,
+    engine: FeatureEngine,
+) -> str:
+    """Carry over floating prosody & unaffected vowel length/nasality on literal replacements (B1-3)."""
+    s_seg = parse_segment(src_phone)
+    d_seg = parse_segment(dst_lit)
+    l_seg = parse_segment(lhs_lit) if lhs_lit else None
+
+    src_is_v = bool(engine.get_features(src_phone).get("syl"))
+    dst_is_v = bool(engine.get_features(dst_lit).get("syl"))
+
+    new_mods = set(d_seg.modifiers)
+    new_length = d_seg.length
+    new_tone = d_seg.tone
+    new_downstep = d_seg.downstep
+    new_stress = d_seg.stress
+
+    # Preserve floating prosody unless explicitly specified on LHS or RHS
+    if new_stress == "" and s_seg.stress and (l_seg is None or not l_seg.stress):
+        new_stress = s_seg.stress
+    if new_tone is None and s_seg.tone is not None and (l_seg is None or l_seg.tone is None):
+        new_tone = s_seg.tone
+    if not new_downstep and s_seg.downstep and (l_seg is None or not l_seg.downstep):
+        new_downstep = True
+
+    # Preserve vowel length & nasalisation when replacing vowel -> vowel and LHS/RHS didn't specify them
+    if src_is_v and dst_is_v:
+        if not d_seg.length and s_seg.length and (l_seg is None or not l_seg.length):
+            new_length = s_seg.length
+        if (
+            "nasalised" not in d_seg.modifiers
+            and "nasalised" in s_seg.modifiers
+            and (l_seg is None or "nasalised" not in l_seg.modifiers)
+        ):
+            new_mods.add("nasalised")
+
+    return d_seg.with_updates(
+        modifiers=frozenset(new_mods),
+        length=new_length,
+        tone=new_tone,
+        downstep=new_downstep,
+        stress=new_stress,
+    ).canonical_str(ipa_tone_style="chao", include_prosody=True)
+
+
 def _match_single_element(
     phones: list[str],
     idx: int,
@@ -459,41 +646,9 @@ def _match_single_element(
         return False
     phone = phones[idx]
     if elem.kind == "literal":
-        base, flags, _ = engine.split_phone(phone)
-        lit_base, lit_flags, _ = engine.split_phone(elem.literal)
-        if base != lit_base:
-            return False
-        if lit_flags.get("long") and not flags.get("long"):
-            return False
-        if lit_flags.get("nasalised") and not flags.get("nasalised"):
-            return False
-        if lit_flags.get("tone") and any(
-            lit_flags.get(k) != flags.get(k)
-            for k in (
-                "high_tone",
-                "mid_tone",
-                "low_tone",
-                "rising_tone",
-                "falling_tone",
-                "dipping_tone",
-                "peaking_tone",
-            )
-        ):
-            return False
-        if lit_flags.get("downstep") and not flags.get("downstep"):
-            return False
-        if "\u02b0" in elem.literal and "\u02b0" not in phone:
-            return False
-        if "\u02b0" in phone and "\u02b0" not in elem.literal:
-            return False
-        return True
+        return _segment_matches_literal(phone, elem.literal, engine)
     if elem.kind == "set":
-        base, flags, _ = engine.split_phone(phone)
-        for choice in elem.choices:
-            c_base, c_flags, _ = engine.split_phone(choice)
-            if base == c_base and (not c_flags.get("long") or flags.get("long")):
-                return True
-        return False
+        return any(_segment_matches_literal(phone, choice, engine) for choice in elem.choices)
     if elem.kind == "features":
         for k, expected in elem.features.items():
             norm_k = engine.normalise_feature_name(k)
@@ -717,7 +872,19 @@ def apply_sound_rule_to_phones_with_boundaries(
         if rule.replacement.kind == "zero":
             pass
         elif rule.replacement.kind == "literals":
-            out_phones.extend(rule.replacement.literals)
+            if (matched_end - i) == 1 and len(rule.replacement.literals) == 1:
+                lhs_lit = (
+                    rule.target[0].literal
+                    if len(rule.target) == 1 and rule.target[0].kind == "literal"
+                    else None
+                )
+                out_phones.append(
+                    _preserve_prosody_on_literal(
+                        phones[i], lhs_lit, rule.replacement.literals[0], eng
+                    )
+                )
+            else:
+                out_phones.extend(rule.replacement.literals)
         elif rule.replacement.kind == "features":
             for j in range(i, matched_end):
                 out_phones.append(eng.apply_features(phones[j], rule.replacement.features))

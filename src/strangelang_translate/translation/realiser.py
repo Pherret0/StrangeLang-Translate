@@ -201,18 +201,47 @@ class EnglishRealiser:
             (t for t in ir.tokens if t.head_id == root.token_id and t.dep_rel == "aux" and t.pos == "AUX"),
             None,
         )
+        comps = [
+            t for t in ir.tokens if t.head_id == root.token_id and t.dep_rel in {"acomp", "attr", "oprd"}
+        ]
+        is_question = ir.punctuation == "?" or getattr(ir, "sentence_type", "") == "interrogative"
+
+        subj_words = (
+            self._realise_np(ir, subj, is_subject=True, source_state=source_state)
+            if subj is not None
+            else []
+        )
+        verb_words = self._realise_verb_phrase(
+            root, subj, modal_aux=modal_aux, source_state=source_state, is_question=is_question
+        )
 
         words: list[str] = []
-        if subj is not None:
-            words.extend(self._realise_np(ir, subj, is_subject=True, source_state=source_state))
-
-        words.extend(self._realise_verb_phrase(root, subj, modal_aux=modal_aux, source_state=source_state))
+        if is_question and subj_words and verb_words:
+            # Invert finite auxiliary/modal/copula (or inserted do-support) before subject (B1-24)
+            words.append(verb_words[0])
+            words.extend(subj_words)
+            words.extend(verb_words[1:])
+        else:
+            words.extend(subj_words)
+            words.extend(verb_words)
 
         if obj is not None:
             words.extend(self._realise_np(ir, obj, is_subject=False, source_state=source_state))
 
+        # Realise predicate complements (acomp/attr/oprd) — Fix B1-24
+        for comp in comps:
+            if comp.pos in {"NOUN", "PRON", "PROPN"}:
+                words.extend(self._realise_np(ir, comp, is_subject=False, source_state=source_state))
+            else:
+                comp_lex = _lookup_hint_lexeme(comp, source_state)
+                words.append(
+                    comp_lex.en_surface
+                    if (comp_lex and comp_lex.en_surface)
+                    else comp.concept_id.split("|")[0].replace("_", " ")
+                )
+
         for obl in obls:
-            prep = _ROLE_PREP.get(obl.semantic_role or "", "in")
+            prep = obl.features.get("Prep") or _ROLE_PREP.get(obl.semantic_role or "", "in")
             words.append(prep)
             words.extend(self._realise_np(ir, obl, is_subject=False, source_state=source_state))
 
@@ -247,7 +276,7 @@ class EnglishRealiser:
         src_lex = _lookup_hint_lexeme(tok, source_state)
         base_surface = src_lex.en_surface if (src_lex and src_lex.en_surface) else lemma
         num = tok.features.get("Number", "Sing")
-        if tok.pos == "NOUN" and num == "Plur":
+        if tok.pos == "NOUN" and num in {"Plur", "Dual", "Trial", "Paucal"}:
             if src_lex and src_lex.en_plural:
                 noun_word = src_lex.en_plural
             else:
@@ -255,7 +284,17 @@ class EnglishRealiser:
         else:
             noun_word = base_surface
 
-        mods = [c for c in ir.children_of(tok.token_id) if c.dep_rel == "amod"]
+        children = ir.children_of(tok.token_id)
+        nummods = [c for c in children if c.dep_rel == "nummod"]
+        num_words: list[str] = []
+        for nm in nummods:
+            nm_lex = _lookup_hint_lexeme(nm, source_state)
+            num_words.append(
+                nm_lex.en_surface
+                if (nm_lex and nm_lex.en_surface)
+                else nm.concept_id.split("|")[0].replace("_", " ")
+            )
+        mods = [c for c in children if c.dep_rel == "amod"]
         adj_words: list[str] = []
         for m in mods:
             m_lex = _lookup_hint_lexeme(m, source_state)
@@ -264,10 +303,19 @@ class EnglishRealiser:
                 if (m_lex and m_lex.en_surface)
                 else m.concept_id.split("|")[0].replace("_", " ")
             )
-        poss = [c for c in ir.children_of(tok.token_id) if c.dep_rel == "nmod:poss"]
-        dets = [c for c in ir.children_of(tok.token_id) if c.dep_rel == "det"]
+        compounds = [c for c in children if c.dep_rel == "compound"]
+        comp_words: list[str] = []
+        for cp in compounds:
+            cp_lex = _lookup_hint_lexeme(cp, source_state)
+            comp_words.append(
+                cp_lex.en_surface
+                if (cp_lex and cp_lex.en_surface)
+                else cp.concept_id.split("|")[0].replace("_", " ")
+            )
+        poss = [c for c in children if c.dep_rel == "nmod:poss"]
+        dets = [c for c in children if c.dep_rel == "det"]
 
-        np_core = adj_words + [noun_word]
+        np_core = num_words + adj_words + comp_words + [noun_word]
         pron_poss_words: list[str] = []
         nom_poss_words: list[str] = []
         for p in poss:
@@ -303,6 +351,8 @@ class EnglishRealiser:
         subj: TokenIR | None,
         modal_aux: TokenIR | None = None,
         source_state: LanguageState | None = None,
+        *,
+        is_question: bool = False,
     ) -> list[str]:
         raw_concept = verb.concept_id.split("|")[0]
         src_lex = _lookup_hint_lexeme(verb, source_state)
@@ -321,6 +371,9 @@ class EnglishRealiser:
         person = verb.features.get("Person") or (subj.features.get("Person") if subj else "3")
         number = verb.features.get("Number") or (subj.features.get("Number") if subj else "Sing")
         is_3sg = person == "3" and number == "Sing"
+        is_1sg = person == "1" and number == "Sing"
+        is_perf = aspect == "Prf"
+        is_prog = aspect == "Prog"
 
         out: list[str] = []
         if modal_aux is not None:
@@ -329,43 +382,78 @@ class EnglishRealiser:
             if neg:
                 out.append("not")
             if voice == "Pass":
-                out.extend(["be", self._participle(head_lemma, lex=src_lex)])
-            elif aspect == "Perf":
+                if is_perf:
+                    out.extend(["have", "been", self._participle(head_lemma, lex=src_lex)])
+                else:
+                    out.extend(["be", self._participle(head_lemma, lex=src_lex)])
+            elif is_perf and is_prog:
+                out.extend(["have", "been", self._ing_form(head_lemma)])
+            elif is_perf:
                 out.extend(["have", self._participle(head_lemma, lex=src_lex)])
+            elif is_prog:
+                out.extend(["be", self._ing_form(head_lemma)])
             else:
                 out.append(head_lemma)
         elif voice == "Pass":
-            aux = "was" if tense == "Past" else ("will be" if tense == "Fut" else ("is" if is_3sg else "are"))
-            out.extend(aux.split())
+            if tense == "Fut":
+                aux = ["will", "be"]
+            elif is_perf:
+                aux = ["had", "been"] if tense == "Past" else (["has", "been"] if is_3sg else ["have", "been"])
+            else:
+                aux = ["was" if is_3sg else "were"] if tense == "Past" else (["am"] if is_1sg else (["is"] if is_3sg else ["are"]))
+            out.extend(aux)
             if neg:
                 out.insert(1, "not")
+            if is_prog and not is_perf:
+                out.append("being")
             out.append(self._participle(head_lemma, lex=src_lex))
         elif tense == "Fut":
             out.append("will")
             if neg:
                 out.append("not")
-            if aspect == "Perf":
+            if is_perf and is_prog:
+                out.extend(["have", "been", self._ing_form(head_lemma)])
+            elif is_perf:
                 out.extend(["have", self._participle(head_lemma, lex=src_lex)])
+            elif is_prog:
+                out.extend(["be", self._ing_form(head_lemma)])
             else:
                 out.append(head_lemma)
-        elif aspect == "Perf":
-            aux = "had" if tense == "Past" else ("has" if is_3sg else "have")
-            out.append(aux)
+        elif is_perf:
+            aux_p = "had" if tense == "Past" else ("has" if is_3sg else "have")
+            out.append(aux_p)
             if neg:
                 out.append("not")
-            out.append(self._participle(head_lemma, lex=src_lex))
-        elif neg:
+            if is_prog:
+                out.extend(["been", self._ing_form(head_lemma)])
+            else:
+                out.append(self._participle(head_lemma, lex=src_lex))
+        elif is_prog:
+            if tense == "Past":
+                be_aux = "was" if (is_3sg or is_1sg) else "were"
+            else:
+                be_aux = "am" if is_1sg else ("is" if is_3sg else "are")
+            out.append(be_aux)
+            if neg:
+                out.append("not")
+            out.append(self._ing_form(head_lemma))
+        elif neg or (is_question and head_lemma != "be"):
             if head_lemma == "be":
-                aux = ("was" if is_3sg else "were") if tense == "Past" else ("am" if person == "1" and number == "Sing" else ("is" if is_3sg else "are"))
-                out.extend([aux, "not"])
+                aux_b = ("was" if (is_3sg or is_1sg) else "were") if tense == "Past" else ("am" if is_1sg else ("is" if is_3sg else "are"))
+                out.append(aux_b)
+                if neg:
+                    out.append("not")
             else:
                 do_aux = "did" if tense == "Past" else ("does" if is_3sg else "do")
-                out.extend([do_aux, "not", head_lemma])
+                out.append(do_aux)
+                if neg:
+                    out.append("not")
+                out.append(head_lemma)
         else:
             if tense == "Past":
-                out.append(self._past_form(head_lemma, is_3sg, lex=src_lex))
+                out.append(self._past_form(head_lemma, is_3sg or is_1sg, lex=src_lex))
             elif head_lemma == "be":
-                if person == "1" and number == "Sing":
+                if is_1sg:
                     out.append("am")
                 elif is_3sg:
                     out.append("is")
@@ -379,6 +467,17 @@ class EnglishRealiser:
         if particle:
             out.append(particle)
         return out
+
+    @staticmethod
+    def _ing_form(lemma: str) -> str:
+        inf = getInflection(lemma, tag="VBG")
+        if inf:
+            return inf[0]
+        if lemma.endswith("ie"):
+            return lemma[:-2] + "ying"
+        if lemma.endswith("e") and len(lemma) > 2 and not lemma.endswith("ee"):
+            return lemma[:-1] + "ing"
+        return lemma + "ing"
 
     @staticmethod
     def _past_form(lemma: str, is_3sg: bool, lex: Lexeme | None = None) -> str:

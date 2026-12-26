@@ -57,7 +57,7 @@ def test_build_kaikki_sqlite_index_and_licence_gating(tmp_path: Path):
     idx = KaikkiOfflineIndex(db_path)
     try:
         ipa = idx.lookup_ipa("galimatias", pos="NOUN")
-        assert ipa == ["g", "æ", "l", "ɪ", "m", "e", "j", "ʃ", "ə", "s"]
+        assert ipa == ["ɡ", "æ", "l", "ɪ", "m", "e", "j", "ʃ", "ə", "s"]
         assert idx.lookup_ipa("bonjour") is None
         meta = idx.lookup_meta("shew")
         assert meta is not None and "show" in meta["alt_of"]
@@ -97,7 +97,7 @@ def test_build_kaikki_sqlite_index_and_licence_gating(tmp_path: Path):
         },
     )
     assert r_sa.status_code == 200
-    assert "gælɪmejʃəs" in (r_sa.json()["ipa"] or "")
+    assert "ɡælɪmejʃəs" in (r_sa.json()["ipa"] or "")
 
     # Permissive-only pack MUST ignore mounted CC BY-SA 4.0 index completely!
     r_perm = client.post(
@@ -111,7 +111,7 @@ def test_build_kaikki_sqlite_index_and_licence_gating(tmp_path: Path):
         },
     )
     assert r_perm.status_code == 200
-    assert "gælɪmejʃəs" not in (r_perm.json()["ipa"] or "")
+    assert "ɡælɪmejʃəs" not in (r_perm.json()["ipa"] or "")
 
 
 def test_three_tier_rate_limiter_json_logs_notice_and_metrics_auth(tmp_path: Path, monkeypatch):
@@ -246,7 +246,7 @@ def test_build_kaikki_raw_dump_skips_redirects_and_reports_progress(tmp_path: Pa
 
     idx = KaikkiOfflineIndex(db_path)
     try:
-        assert idx.lookup_ipa("galimatias", pos="NOUN") == ["g", "æ", "l", "ɪ", "m", "e", "j", "ʃ", "ə", "s"]
+        assert idx.lookup_ipa("galimatias", pos="NOUN") == ["ɡ", "æ", "l", "ɪ", "m", "e", "j", "ʃ", "ə", "s"]
         assert idx.lookup_ipa("bonjour") is None
     finally:
         idx.close()

@@ -199,7 +199,7 @@ def test_expanded_ipa_segments_and_trial_paucal_disambiguation() -> None:
     from strangelang_translate.translation.disambiguation import AsymmetryDetector
 
     eng = get_feature_engine()
-    new_segs = ["ʡ", "ʜ", "ʢ", "ɺ", "ɫ", "ᶑ", "‼", "k͡p", "g͡b", "ŋ͡m", "ɧ"]
+    new_segs = ["ʡ", "ʜ", "ʢ", "ɺ", "ɫ", "ᶑ", "‼", "k͡p", "ɡ͡b", "ŋ͡m", "ɧ"]
     for sym in new_segs:
         assert sym in eng._table, f"Missing IPA segment {sym!r} in FeatureEngine"
 

@@ -710,19 +710,26 @@ class ConlangGenerator:
             # Adposition compensation if semantic_role isn't covered by synthetic/irregular case
             used_preposition = False
             if sem_role and not has_morph_case:
-                adp_key = f"Role={sem_role}"
-                adp_ref = target.syntax.analytic_markers.get(adp_key)
-                adp_lex = target.find_lexeme_by_id_or_concept(adp_ref, pos="ADP") if adp_ref else None
+                prep_lemma = tok_feats.get("Prep")
+                adp_lex: Lexeme | None = None
+                adp_concept_key = f"Role={sem_role}"
+                if prep_lemma:
+                    adp_lex = target.find_lexeme_by_id_or_concept(f"{prep_lemma}|ADP", pos="ADP")
+                    if adp_lex is not None:
+                        adp_concept_key = f"{prep_lemma}|ADP"
+                if adp_lex is None:
+                    adp_ref = target.syntax.analytic_markers.get(f"Role={sem_role}")
+                    adp_lex = target.find_lexeme_by_id_or_concept(adp_ref, pos="ADP") if adp_ref else None
                 if adp_lex is not None:
                     a_surf = render_lexeme_surface(target, adp_lex, {}, adp_lex.ipa)
-                    r_lbl = sem_role[:3].upper()
+                    r_lbl = prep_lemma.upper() if (prep_lemma and adp_concept_key != f"Role={sem_role}") else sem_role[:3].upper()
                     a_item = (
                         a_surf,
                         "".join(adp_lex.ipa),
                         RenderedTokenEvent(
                             surface=a_surf,
                             ipa="".join(adp_lex.ipa),
-                            concept_id=adp_key,
+                            concept_id=adp_concept_key,
                             pos="ADP",
                             root_label=r_lbl,
                             feature_tags=[],

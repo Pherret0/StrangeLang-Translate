@@ -628,7 +628,7 @@ def match_assimilated_proper_noun_paradigm(
 
     final_p = ipa[-1]
     is_vowel = eng.matches(final_p, {"syl": True})
-    base_v = final_p.rstrip("ː")
+    base_v = eng.strip_prosody(final_p).rstrip("\u02d0\u02d1")
 
     best_par: MorphParadigm | None = None
     best_score: tuple[float, int] = (0.0, -1)
@@ -644,7 +644,7 @@ def match_assimilated_proper_noun_paradigm(
             par_finals = finals_by_class.get(par.inflection_class, set())
             if is_vowel:
                 if final_p in par_finals or any(
-                    eng.matches(p, {"syl": True}) and p.rstrip("ː") == base_v for p in par_finals
+                    eng.matches(p, {"syl": True}) and eng.strip_prosody(p).rstrip("\u02d0\u02d1") == base_v for p in par_finals
                 ):
                     match_score = 1.0
             else:

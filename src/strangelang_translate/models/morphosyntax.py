@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from strangelang_translate.models.lexicon import Lexeme, UniversalPOS, parse_feature_key, serialise_feature_key
+from strangelang_translate.models.segment import parse_segment
 
 if TYPE_CHECKING:
     from strangelang_translate.models.phonology import FeatureEngine, ProsodyConfig
@@ -46,6 +47,18 @@ class AffixRule(BaseModel):
     source_lexeme_id: str | None = None
     gloss_label: str | None = None
     accent_effect: str | None = None
+
+    @field_validator("ipa", mode="before")
+    @classmethod
+    def _normalise_affix_ipa(cls, value: Any) -> Any:
+        if isinstance(value, list):
+            return [
+                parse_segment(p).canonical_str(include_prosody=True)
+                if isinstance(p, str) and p
+                else p
+                for p in value
+            ]
+        return value
 
     def matches(self, target_features: dict[str, str]) -> bool:
         """Return True if all features required by this affix are present in target_features."""

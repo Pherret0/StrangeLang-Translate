@@ -170,7 +170,7 @@ _ARPA_CONSONANTS: dict[str, str] = {
     "D": "d",
     "DH": "ð",
     "F": "f",
-    "G": "g",
+    "G": "ɡ",
     "HH": "h",
     "JH": "d͡ʒ",
     "K": "k",
@@ -206,7 +206,7 @@ _BRITFONE_TOKEN_MAP: dict[str, list[str]] = {
     "ʊə": ["ʊ", "ə"],
     "ɐ": ["ʌ"],
     "r": ["ɹ"],
-    "ɡ": ["g"],
+    "g": ["ɡ"],
     "ɚ": ["ə"],
     "ɝ": ["ɜː"],
     "e": ["e"],
@@ -391,7 +391,7 @@ def _normalise_britfone_tokens(raw_tokens: list[str]) -> list[str]:
             flat_segs.extend(_BRITFONE_TOKEN_MAP[clean])
         else:
             for p in IPASegmenter.segment(clean):
-                flat_segs.append(p.replace("r", "ɹ").replace("ɡ", "g").replace("ɐ", "ʌ"))
+                flat_segs.append(p.replace("r", "ɹ").replace("g", "ɡ").replace("ɐ", "ʌ"))
 
     i = 0
     while i < len(flat_segs):

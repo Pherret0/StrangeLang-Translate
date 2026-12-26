@@ -488,7 +488,23 @@ class SpacyParserAdapter:
                 upos = _SPACY_POS_MAP.get(tok.pos_, "PART")
             morph = tok.morph.to_dict()
             feats: dict[str, str] = {}
-            for mk in ("Number", "Person", "Tense", "VerbForm", "Aspect", "Voice", "Case", "Definite"):
+            for mk in (
+                "Number",
+                "Person",
+                "Tense",
+                "VerbForm",
+                "Aspect",
+                "Voice",
+                "Case",
+                "Definite",
+                "Mood",
+                "Degree",
+                "Polarity",
+                "PronType",
+                "NumType",
+                "Reflex",
+                "Poss",
+            ):
                 if mk in morph:
                     val = morph[mk]
                     if mk == "Definite":

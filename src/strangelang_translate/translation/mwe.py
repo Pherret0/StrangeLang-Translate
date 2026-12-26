@@ -670,7 +670,7 @@ class MWENormaliser:
                     elif "Tense" not in ef:
                         ef.setdefault("Tense", "Pres")
                 elif tok.lemma == "have":
-                    ef["Aspect"] = "Perf"
+                    ef["Aspect"] = "Prf"
                 elif tok.lemma == "be":
                     if tok.dep_rel == "aux:pass":
                         ef["Voice"] = "Pass"
@@ -719,9 +719,11 @@ class MWENormaliser:
                                     "iobj" if role == "Recipient" else "obl",
                                 )
                             semantic_roles[child.token_id] = role
+                            extra_features.setdefault(child.token_id, {})["Prep"] = tok.lemma
                         absorbed_ids.add(tok.token_id)
                     else:
                         semantic_roles[tok.head_id] = role
+                        extra_features.setdefault(tok.head_id, {})["Prep"] = tok.lemma
                         absorbed_ids.add(tok.token_id)
 
         # 4. Build normalized TokenIR list with compacted IDs

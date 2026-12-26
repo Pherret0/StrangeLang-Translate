@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import warnings
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, field_validator
+
+from strangelang_translate.models.segment import parse_segment
 
 UniversalPOS = Literal[
     "NOUN",
@@ -97,3 +99,34 @@ with warnings.catch_warnings():
         en_past: str | None = None
         en_participle: str | None = None
         etymology: list[EtymologyStep] = Field(default_factory=list)
+
+        @field_validator("ipa", mode="before")
+        @classmethod
+        def _normalise_lex_ipa(cls, value: Any) -> Any:
+            if isinstance(value, list):
+                return [
+                    parse_segment(p).canonical_str(include_prosody=True)
+                    if isinstance(p, str) and p
+                    else p
+                    for p in value
+                ]
+            return value
+
+        @field_validator("irregular_forms", "forms", mode="before")
+        @classmethod
+        def _normalise_form_maps(cls, value: Any) -> Any:
+            if isinstance(value, dict):
+                return {
+                    k: (
+                        [
+                            parse_segment(p).canonical_str(include_prosody=True)
+                            if isinstance(p, str) and p
+                            else p
+                            for p in v
+                        ]
+                        if isinstance(v, list)
+                        else v
+                    )
+                    for k, v in value.items()
+                }
+            return value

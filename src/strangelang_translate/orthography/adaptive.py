@@ -18,6 +18,11 @@ from strangelang_translate.models.phonology import (
     PhonotacticsProfile,
     get_feature_engine,
 )
+from strangelang_translate.models.segment import (
+    flags_to_segment,
+    normalise_ipa_symbol,
+    parse_segment,
+)
 
 
 class PhonemeMappingEntry(BaseModel):
@@ -210,7 +215,7 @@ _LATIN_ANCHOR: dict[str, str] = {
     "ɓ": "b", "ɗ": "d", "ᶑ": "d", "ʄ": "j", "ɠ": "g", "ʛ": "q",
     "ʘ": "p", "ǀ": "c", "ǃ": "q", "ǂ": "t", "‼": "q", "ǁ": "x",
     "ʡ": "q", "ʜ": "h", "ʢ": "c", "ɺ": "l", "ɫ": "l",
-    "k͡p": "k", "g͡b": "g", "ŋ͡m": "m", "ɧ": "s",
+    "k͡p": "k", "ɡ͡b": "g", "ŋ͡m": "m", "ɧ": "s",
     "a": "a", "ɑ": "a", "ɐ": "a", "æ": "a", "ʌ": "a",
     "e": "e", "ɛ": "e", "ə": "e", "ɜ": "e", "ɘ": "e",
     "i": "i", "ɪ": "i", "ɨ": "i",
@@ -449,40 +454,30 @@ def _pick_candidate(
 
 
 def _strip_all_supra(phone: str, engine: FeatureEngine) -> str:
-    base, _, _ = engine.split_phone(phone)
-    return base.rstrip("\u02b0")
+    return normalise_ipa_symbol(parse_segment(phone).base_str)
 
 
 def _decompose_phone(phone: str, engine: FeatureEngine) -> tuple[str, dict[str, bool]]:
-    base, flags, _ = engine.split_phone(phone)
-    has_asp = "\u02b0" in phone
-    base_clean = base.rstrip("\u02b0")
+    seg = parse_segment(phone)
+    base_clean = normalise_ipa_symbol(seg.base_str)
+    if seg.pre_gesture:
+        base_clean = seg.pre_gesture + base_clean
+    if seg.offglide:
+        base_clean = base_clean + seg.offglide
     feats = {
-        "long": bool(flags.get("long")),
-        "nasalised": bool(flags.get("nasalised")),
-        "sg": has_asp and base_clean not in {"h", "ɦ"},
-        "palatalised": bool(flags.get("palatalised")),
-        "labialised": bool(flags.get("labialised")),
-        "ejective": bool(flags.get("ejective")),
+        "long": seg.length in {"long", "overlong"},
+        "nasalised": "nasalised" in seg.modifiers,
+        "sg": "sg" in seg.modifiers and base_clean not in {"h", "ɦ"},
+        "palatalised": "palatalised" in seg.modifiers,
+        "labialised": "labialised" in seg.modifiers,
+        "ejective": "ejective" in seg.modifiers,
+        "devoiced": "devoiced" in seg.modifiers,
     }
     return base_clean, feats
 
 
 def _compose_phone_tag(base: str, feats: dict[str, bool]) -> str:
-    out = base
-    if feats.get("sg") and base not in {"h", "ɦ"}:
-        out += "\u02b0"
-    if feats.get("nasalised"):
-        out += "\u0303"
-    if feats.get("long"):
-        out += "\u02d0"
-    if feats.get("palatalised"):
-        out += "\u02b2"
-    if feats.get("labialised"):
-        out += "\u02b7"
-    if feats.get("ejective"):
-        out += "\u02bc"
-    return out
+    return flags_to_segment(base, feats, "").canonical_str(include_prosody=False)
 
 
 def _compose_modified_grapheme(
@@ -491,8 +486,28 @@ def _compose_modified_grapheme(
     strategies: dict[str, str],
     style: OrthographyStyle,
     is_vowel: bool = True,
+    *,
+    prosody_active: bool = False,
 ) -> str:
     g = unicodedata.normalize("NFC", base_graph)
+    # Fix B1-13: for consonants, apply gemination doubling BEFORE secondary/release suffixes
+    # (so kʷː -> kkw, tʲː -> tty instead of k̊k̊ / t́t́).
+    if not is_vowel and feats.get("long"):
+        gem_strat = strategies.get("gemination", "doubled")
+        if gem_strat == "doubled":
+            g = g + g
+        else:
+            g = unicodedata.normalize("NFC", g + "\u0304")
+    if feats.get("devoiced"):
+        d_strat = strategies.get("devoicing", "ring_below")
+        if d_strat == "leading_h":
+            g = "h" + g
+        elif d_strat == "trailing_h":
+            g = g + "h"
+        elif d_strat == "ascii_apostrophe":
+            g = g + "'"
+        else:
+            g = unicodedata.normalize("NFC", g + "\u0325")
     if feats.get("palatalised"):
         p_strat = strategies.get("palatalisation", "acute")
         if p_strat == "trailing_y":
@@ -521,25 +536,39 @@ def _compose_modified_grapheme(
             g = unicodedata.normalize("NFC", g + "\u0307")
         elif a_strat == "ascii_quote":
             g = g + '"'
+        elif a_strat == "raised_h":
+            g = g + "\u02b0"
         else:
             g = g + "'"
     if feats.get("ejective"):
-        g = g + "'"
-    if feats.get("long"):
-        if is_vowel:
-            vlen_strat = strategies.get("vowel_length", "macron")
-            if vlen_strat == "doubled":
-                g = g + g
-            elif vlen_strat == "colon":
-                g = g + ":"
-            else:
-                g = unicodedata.normalize("NFC", g + "\u0304")
+        ej_strat = strategies.get("ejective", "apostrophe")
+        if ej_strat == "modifier_apostrophe":
+            g = g + "\u02bc"
+        elif ej_strat == "ascii_quote":
+            g = g + '"'
+        elif ej_strat == "exclamation":
+            g = g + "!"
         else:
-            gem_strat = strategies.get("gemination", "doubled")
-            if gem_strat == "doubled":
-                g = g + g
+            g = g + "'"
+    if is_vowel and feats.get("long"):
+        vlen_strat = strategies.get("vowel_length", "macron")
+        n_strat = strategies.get("nasalisation", "tilde")
+        if feats.get("nasalised") and n_strat == "tilde":
+            # Fix B1-14: apply nasalisation cleanly to long vowels without splitting diacritics
+            nas_mark = "\u0328" if prosody_active else "\u0303"
+            if vlen_strat == "doubled":
+                g = unicodedata.normalize("NFC", g + nas_mark) + g
+            elif vlen_strat == "colon":
+                g = unicodedata.normalize("NFC", g + nas_mark) + ":"
             else:
-                g = unicodedata.normalize("NFC", g + "\u0304")
+                g = unicodedata.normalize("NFC", g + nas_mark + "\u0304")
+            return unicodedata.normalize("NFC", g)
+        if vlen_strat == "doubled":
+            g = g + g
+        elif vlen_strat == "colon":
+            g = g + ":"
+        else:
+            g = unicodedata.normalize("NFC", g + "\u0304")
     if feats.get("nasalised"):
         n_strat = strategies.get("nasalisation", "tilde")
         if n_strat == "trailing_n":
@@ -548,8 +577,11 @@ def _compose_modified_grapheme(
             g = g + "h"
         elif n_strat == "ascii_tilde":
             g = g + "~"
+        elif n_strat == "ogonek":
+            g = unicodedata.normalize("NFC", g + "\u0328")
         else:
-            g = unicodedata.normalize("NFC", g + "\u0303")
+            nas_mark = "\u0328" if prosody_active else "\u0303"
+            g = unicodedata.normalize("NFC", g + nas_mark)
     return unicodedata.normalize("NFC", g)
 
 
@@ -574,9 +606,11 @@ def resolve_orthography(
 
     eff_prosody_marking = phonology.prosody.effective_orthography_marking()
     reserved_prosody_marks: set[str] = set()
-    if eff_prosody_marking == "diacritics" and phonology.prosody.system != "stress":
+    if eff_prosody_marking == "diacritics":
         if phonology.prosody.system == "tone":
-            reserved_prosody_marks = {"\u0301", "\u0300", "\u0304", "\u030c", "\u0302"}
+            reserved_prosody_marks = {"\u0301", "\u0300", "\u0304", "\u030c", "\u0302", "\u1dc8", "\u1dc9"}
+        elif phonology.prosody.system == "stress":
+            reserved_prosody_marks = {"\u0301"}
         else:
             reserved_prosody_marks = {"\u0301", "\u0300"}
             if len(phonology.prosody.accent_classes) > 2:
@@ -1391,7 +1425,7 @@ def resolve_orthography(
             "voiceless labial-velar plosive",
         ),
         (
-            "g͡b",
+            "ɡ͡b",
             {
                 "readable": ["gb", "ǧ", "ģ", "g̣", "ḡ", "g̱", "b̌", "ḅ"],
                 "diacritic_compact": ["ǧ", "ģ", "g̣", "ḡ", "g̱", "b̌", "ḅ"],
@@ -1533,9 +1567,11 @@ def resolve_orthography(
         if f["long"] and b in bv_set and _has_unmarked_pair(b, f, "long")
     ]
     if long_vowels:
-        prefer_doubled_for_tone = "\u0304" in reserved_prosody_marks
-        can_double_v = style != "diacritic_compact" or prefer_doubled_for_tone
-        if can_double_v and not prefer_doubled_for_tone:
+        # Fix B1-15: avoid macron whenever ANY above-base prosody diacritics are active
+        # (tone, pitch_accent, pitch_drop, stress:diacritics), even in readable mode with hiatus.
+        avoid_macron_for_prosody = bool(reserved_prosody_marks)
+        can_double_v = style != "diacritic_compact" or avoid_macron_for_prosody
+        if can_double_v and not avoid_macron_for_prosody:
             for _, vb, _ in long_vowels:
                 bg = assigned.get(vb, vb)
                 # Doubled vowel collides if hiatus is allowed or if gg already used by another phoneme
@@ -1545,8 +1581,8 @@ def resolve_orthography(
                 if _collides(bg + bg, vb + "\u02d0", assigned, phono, eng, capitalisation) is not None:
                     can_double_v = False
                     break
-        elif can_double_v and prefer_doubled_for_tone:
-            # Macron is reserved for Mid tone in tonal languages, so double vowels unless
+        elif can_double_v and avoid_macron_for_prosody:
+            # Prosody diacritics conflict with macron above-base; prefer doubled vowels unless
             # the doubled grapheme literally duplicates another phoneme's spelling.
             used_other = {
                 _norm_for_case(g, capitalisation) for g in assigned.values()
@@ -1558,7 +1594,7 @@ def resolve_orthography(
                     break
         if can_double_v:
             feature_strategies["vowel_length"] = "doubled"
-        elif style == "ascii_only":
+        elif style == "ascii_only" or avoid_macron_for_prosody:
             feature_strategies["vowel_length"] = "colon"
         else:
             feature_strategies["vowel_length"] = "macron"
@@ -1575,7 +1611,18 @@ def resolve_orthography(
         if f["ejective"] and b in bc_set and _has_unmarked_pair(b, f, "ejective")
     ]
     if ej_cons:
-        feature_strategies["ejective"] = "apostrophe"
+        # Fix B1-17: avoid colliding ejective "'" with /ʔ/ -> "'"
+        glottal_uses_apos = _norm_for_case(assigned.get("ʔ", ""), capitalisation) == "'"
+        apos_ej_ok = not glottal_uses_apos and all(
+            _collides(assigned.get(cb, cb) + "'", p, assigned, phono, eng, capitalisation) is None
+            for p, cb, _ in ej_cons
+        )
+        if apos_ej_ok:
+            feature_strategies["ejective"] = "apostrophe"
+        elif style == "ascii_only":
+            feature_strategies["ejective"] = "ascii_quote"
+        else:
+            feature_strategies["ejective"] = "modifier_apostrophe"
 
     asp_cons = [
         (p, b, f)
@@ -1708,6 +1755,31 @@ def resolve_orthography(
     if gem_cons:
         feature_strategies["gemination"] = "doubled"
 
+    # 7. Devoiced Sonorants / Consonants (C̥) — Fix B1-16
+    dev_cons = [
+        (p, b, f)
+        for p, (b, f) in decomposed_inv
+        if f.get("devoiced") and b in bc_set and _has_unmarked_pair(b, f, "devoiced")
+    ]
+    if dev_cons:
+        if style == "diacritic_compact":
+            feature_strategies["devoicing"] = "ring_below"
+        else:
+            lead_ok = all(
+                _collides("h" + assigned.get(cb, cb), p, assigned, phono, eng, capitalisation) is None
+                for p, cb, _ in dev_cons
+            )
+            if lead_ok:
+                feature_strategies["devoicing"] = "leading_h"
+            elif style == "ascii_only":
+                trail_ok = all(
+                    _collides(assigned.get(cb, cb) + "h", p, assigned, phono, eng, capitalisation) is None
+                    for p, cb, _ in dev_cons
+                )
+                feature_strategies["devoicing"] = "trailing_h" if trail_ok else "ascii_apostrophe"
+            else:
+                feature_strategies["devoicing"] = "ring_below"
+
     # Materialise every modified phoneme in inventory
     for p, (bp, feats) in decomposed_inv:
         if p in assigned:
@@ -1751,6 +1823,12 @@ def resolve_orthography(
         ):
             active_feats["ejective"] = False
             omitted.append("ejective")
+        if feats.get("devoiced") and (
+            "devoicing" not in feature_strategies
+            or not _has_unmarked_pair(bp, feats, "devoiced")
+        ):
+            active_feats["devoiced"] = False
+            omitted.append("devoicing")
 
         if omitted and not any(active_feats.values()):
             _record(
@@ -1775,23 +1853,62 @@ def resolve_orthography(
             continue
 
         is_vowel = bp in bv_set or bool(eng.get_features(bp).get("syl"))
+        prosody_active = bool(reserved_prosody_marks) and is_vowel
         rendered = _compose_modified_grapheme(
             base_graph,
             active_feats,
             feature_strategies,
             style,
             is_vowel=is_vowel,
+            prosody_active=prosody_active,
         )
-        # Disambiguate if modified consonant collided unexpectedly
-        used_other = any(
-            k != p and _norm_for_case(v, capitalisation) == _norm_for_case(rendered, capitalisation)
-            for k, v in assigned.items()
-        )
-        if used_other and active_feats.get("sg") and feature_strategies.get("aspiration") == "trailing_h":
-            alt_feats = dict(active_feats)
-            alt_strats = dict(feature_strategies)
-            alt_strats["aspiration"] = "ascii_quote" if style == "ascii_only" else "dot_above"
-            rendered = _compose_modified_grapheme(base_graph, alt_feats, alt_strats, style, is_vowel=is_vowel)
+        # Fix B1-13: collision-check EVERY stacked/modified output against ALL assigned graphemes
+        def _has_collision(cand_g: str) -> bool:
+            cn = _norm_for_case(cand_g, capitalisation)
+            return any(
+                k != p and _norm_for_case(v, capitalisation) == cn
+                for k, v in assigned.items()
+            )
+
+        if _has_collision(rendered):
+            alt_candidates: list[str] = []
+            # Try explicit fallback strategies for whichever stacked features are active
+            alt_strats_list: list[dict[str, str]] = []
+            if active_feats.get("sg"):
+                for a_fb in (("ascii_quote", "raised_h") if style == "ascii_only" else ("dot_above", "raised_h", "ascii_quote")):
+                    alt_strats_list.append({**feature_strategies, "aspiration": a_fb})
+            if active_feats.get("labialised") and active_feats.get("sg"):
+                alt_strats_list.append({
+                    **feature_strategies,
+                    "labialisation": "trailing_w" if style != "diacritic_compact" else "ring_above",
+                    "aspiration": "trailing_h" if style != "ascii_only" else "ascii_quote",
+                })
+                alt_strats_list.append({
+                    **feature_strategies,
+                    "labialisation": "ring_above",
+                    "aspiration": "raised_h",
+                })
+            if active_feats.get("ejective"):
+                for e_fb in ("ascii_quote", "exclamation") if style == "ascii_only" else ("modifier_apostrophe", "ascii_quote", "exclamation"):
+                    alt_strats_list.append({**feature_strategies, "ejective": e_fb})
+            if active_feats.get("palatalised"):
+                for p_fb in ("trailing_j", "ascii_apostrophe") if style == "ascii_only" else ("trailing_y", "trailing_j", "acute"):
+                    alt_strats_list.append({**feature_strategies, "palatalisation": p_fb})
+            for a_strats in alt_strats_list:
+                alt_candidates.append(
+                    _compose_modified_grapheme(
+                        base_graph,
+                        active_feats,
+                        a_strats,
+                        style,
+                        is_vowel=is_vowel,
+                        prosody_active=prosody_active,
+                    )
+                )
+            for ac in alt_candidates:
+                if not _has_collision(ac):
+                    rendered = ac
+                    break
 
         applied_tags = [k for k, v in active_feats.items() if v]
         src_kind: Literal["adaptive_primary", "adaptive_fallback"] = (
@@ -1907,7 +2024,8 @@ def detect_rule_collisions(
         return []
     eng = engine or get_feature_engine()
     if len(rule.ipa_pattern) != 1:
-        # Multi-phone custom ligature/digraph: check only against existing phoneme_map entries
+        # Multi-phone custom ligature/digraph: check against single phoneme_map entries AND
+        # phonotactically valid 2-phone concatenations (Fix B1-17).
         resolved = phonology.resolve_orthography()
         g_norm = _norm_for_case(rule.grapheme, phonology.capitalisation)
         hits = [
@@ -1915,6 +2033,26 @@ def detect_rule_collisions(
             for p, g in resolved.phoneme_map.items()
             if _norm_for_case(g, phonology.capitalisation) == g_norm
         ]
+        target_seq = tuple(
+            PhonologyConfig._strip_suprasegmental_for_ortho(x) for x in rule.ipa_pattern
+        )
+        pm_items = list(resolved.phoneme_map.items())
+        for p1, g1 in pm_items:
+            if not g1:
+                continue
+            g1n = _norm_for_case(g1, phonology.capitalisation)
+            if not g_norm.startswith(g1n) or g1n == g_norm:
+                continue
+            rem = g_norm[len(g1n) :]
+            for p2, g2 in pm_items:
+                if _norm_for_case(g2, phonology.capitalisation) != rem:
+                    continue
+                if (p1, p2) == target_seq:
+                    continue
+                if phonology.phonotactics.can_sequence_occur(p1, p2, eng):
+                    hits.append(
+                        f"grapheme '{unicodedata.normalize('NFC', rule.grapheme)}' collides with sequence /{p1}{p2}/"
+                    )
         return hits
 
     target_p = PhonologyConfig._strip_suprasegmental_for_ortho(rule.ipa_pattern[0])

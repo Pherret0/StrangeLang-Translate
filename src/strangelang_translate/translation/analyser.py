@@ -33,6 +33,8 @@ class ReverseIndex(BaseModel):
 
     surface_map: dict[str, list[CandidateReading]] = Field(default_factory=dict)
     suffix_table: list[tuple[str, UniversalPOS, dict[str, str]]] = Field(default_factory=list)
+    prefix_table: list[tuple[str, UniversalPOS, dict[str, str]]] = Field(default_factory=list)
+    infix_table: list[tuple[str, UniversalPOS, dict[str, str]]] = Field(default_factory=list)
 
     @classmethod
     def build(cls, state: LanguageState) -> ReverseIndex:
@@ -114,14 +116,30 @@ class ReverseIndex(BaseModel):
                         existing.append(reading)
 
         suffix_table: list[tuple[str, UniversalPOS, dict[str, str]]] = []
+        prefix_table: list[tuple[str, UniversalPOS, dict[str, str]]] = []
+        infix_table: list[tuple[str, UniversalPOS, dict[str, str]]] = []
         for p in state.paradigms.values():
             for aff in p.affixes:
-                if aff.position == "suffix" and aff.ipa:
-                    suf_orth = _norm_key(state.phonology.ipa_to_orthography(aff.ipa))
-                    if suf_orth:
-                        suffix_table.append((suf_orth, p.pos, dict(aff.features)))
+                if not aff.ipa:
+                    continue
+                aff_orth = _norm_key(state.phonology.ipa_to_orthography(aff.ipa))
+                if not aff_orth:
+                    continue
+                if aff.position == "suffix":
+                    suffix_table.append((aff_orth, p.pos, dict(aff.features)))
+                elif aff.position == "prefix":
+                    prefix_table.append((aff_orth, p.pos, dict(aff.features)))
+                elif aff.position == "infix":
+                    infix_table.append((aff_orth, p.pos, dict(aff.features)))
         suffix_table.sort(key=lambda item: len(item[0]), reverse=True)
-        return cls(surface_map=surface_map, suffix_table=suffix_table)
+        prefix_table.sort(key=lambda item: len(item[0]), reverse=True)
+        infix_table.sort(key=lambda item: len(item[0]), reverse=True)
+        return cls(
+            surface_map=surface_map,
+            suffix_table=suffix_table,
+            prefix_table=prefix_table,
+            infix_table=infix_table,
+        )
 
 
 class AnalysisResult(BaseModel):
@@ -204,23 +222,32 @@ class ConlangAnalyser:
                     cands = list(idx.surface_map.get(w_no_apos, []))
                 w_clean = w_no_apos
             if not cands:
-                # Productive affix-stripping fallback for unknown/OOV loanwords (collect all max-length matches)
-                max_len = 0
+                # Productive affix-stripping fallback for unknown/OOV loanwords (suffix, prefix & infix — B1-26)
+                aff_matches: list[tuple[int, str, UniversalPOS, dict[str, str]]] = []
                 for suf, s_pos, s_feats in idx.suffix_table:
                     if w_clean.endswith(suf) and len(w_clean) > len(suf) + 1:
-                        if len(suf) < max_len:
-                            break
-                        max_len = len(suf)
-                        stem = w_clean[: -len(suf)]
-                        cands.append(
-                            CandidateReading(
-                                lexeme_id=f"oov_{stem}",
-                                concept_id=f"{stem}|{s_pos}",
-                                pos=s_pos,
-                                features=dict(s_feats),
-                                frequency=3.0,
+                        aff_matches.append((len(suf), w_clean[: -len(suf)], s_pos, s_feats))
+                for pref, p_pos, p_feats in idx.prefix_table:
+                    if w_clean.startswith(pref) and len(w_clean) > len(pref) + 1:
+                        aff_matches.append((len(pref), w_clean[len(pref) :], p_pos, p_feats))
+                for inf, i_pos, i_feats in idx.infix_table:
+                    pos_idx = w_clean.find(inf, 1)
+                    if pos_idx != -1 and pos_idx + len(inf) < len(w_clean) and len(w_clean) > len(inf) + 1:
+                        stem_inf = w_clean[:pos_idx] + w_clean[pos_idx + len(inf) :]
+                        aff_matches.append((len(inf), stem_inf, i_pos, i_feats))
+                if aff_matches:
+                    max_len = max(m[0] for m in aff_matches)
+                    for a_len, stem, a_pos, a_feats in aff_matches:
+                        if a_len == max_len:
+                            cands.append(
+                                CandidateReading(
+                                    lexeme_id=f"oov_{stem}",
+                                    concept_id=f"{stem}|{a_pos}",
+                                    pos=a_pos,
+                                    features=dict(a_feats),
+                                    frequency=3.0,
+                                )
                             )
-                        )
                 if not cands:
                     cands.append(
                         CandidateReading(
@@ -278,6 +305,12 @@ class ConlangAnalyser:
                 target_n = i + 1 if source.syntax.adposition_order == "preposition" else i - 1
                 if 0 <= target_n < len(raw_words):
                     np_roles[target_n] = mk.split("=", 1)[1]
+                    # Preserve specific preposition lemma (in/at/on/...) when available (B1-23)
+                    adp_cid = marker_cands[0].concept_id
+                    if adp_cid.endswith("|ADP"):
+                        adp_lemma = adp_cid.split("|", 1)[0]
+                        if adp_lemma in {"in", "at", "on", "to", "for", "from", "with", "of"}:
+                            np_extra_feats.setdefault(target_n, {})["Prep"] = adp_lemma
                     absorbed.add(i)
 
         # 3. Score readings on kept content tokens & detect homophone ambiguities
