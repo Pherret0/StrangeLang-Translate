@@ -116,7 +116,7 @@ def test_b1_6_b2_2_segmenter_tiebars_pregestures_releases_and_b1_11_diphthongs()
     assert IPASegmenter.segment("a͡ɪ") == ["a͡ɪ"]
     assert IPASegmenter.segment("paɪ̯k") == ["p", "aɪ̯", "k"]
 
-    # Core + extended diacritics preserve base features (B1-7, B2-3)
+    # Core + all 18 extended Official IPA 2020 diacritics preserve base features AND expose booleans (B1-7, B2-3)
     for tok, feat_key in [
         ("t̪", "dental"),
         ("a̤", "breathy"),
@@ -126,7 +126,20 @@ def test_b1_6_b2_2_segmenter_tiebars_pregestures_releases_and_b1_11_diphthongs()
         ("kˠ", "velarised"),
         ("a̘", "atr"),
         ("a̙", "rtr"),
+        ("a̟", "advanced"),
+        ("a̠", "retracted"),
+        ("ä", "centralised"),
+        ("a̽", "mid_centralised"),
+        ("o̹", "more_rounded"),
+        ("o̜", "less_rounded"),
+        ("e̝", "raised"),
+        ("e̞", "lowered"),
+        ("t̺", "apical"),
+        ("t̻", "laminal"),
         ("t̼", "linguolabial"),
+        ("t̚", "unreleased"),
+        ("a˞", "rhoticised"),
+        ("l̴", "velarised"),
     ]:
         feats = eng.get_features(tok)
         assert feats[feat_key] is True, f"Expected {feat_key}=True for {tok}"

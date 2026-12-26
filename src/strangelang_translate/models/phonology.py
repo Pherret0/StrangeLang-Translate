@@ -135,6 +135,19 @@ _FEATURE_ALIASES: dict[str, str] = {
     "pharyngealized": "pharyngealised",
     "rhoticised": "rhoticised",
     "rhoticized": "rhoticised",
+    "advanced": "advanced",
+    "retracted": "retracted",
+    "centralised": "centralised",
+    "centralized": "centralised",
+    "mid_centralised": "mid_centralised",
+    "mid_centralized": "mid_centralised",
+    "more_rounded": "more_rounded",
+    "less_rounded": "less_rounded",
+    "raised": "raised",
+    "lowered": "lowered",
+    "unreleased": "unreleased",
+    "apical": "apical",
+    "laminal": "laminal",
     "ejective": "ejective",
     "devoiced": "devoiced",
     "breathy": "breathy",
@@ -1018,6 +1031,9 @@ class FeatureEngine:
             feats.setdefault(k, False)
 
         mods = seg.modifiers
+        for m in mods:
+            if m in feats:
+                feats[m] = True
         feats["long"] = seg.length in {"long", "overlong"}
         feats["half_long"] = seg.length == "half_long"
         feats["extra_short"] = seg.length == "extra_short"
