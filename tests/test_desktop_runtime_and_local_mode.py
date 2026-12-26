@@ -475,3 +475,16 @@ def test_translate_parser_prewarm_runs_async_without_blocking_health(
         release.set()
 
     assert called_with == [("en_core_web_trf", "auto")]
+
+
+def test_desktop_settings_ipa_chart_layout_default_and_roundtrip(tmp_path: Path) -> None:
+    from strangelang_translate.runtime.desktop_runtime import (
+        DesktopSettings,
+        load_desktop_settings,
+        save_desktop_settings,
+    )
+
+    data_dir = tmp_path / "data"
+    assert load_desktop_settings(data_dir).ipa_chart_layout == "official"
+    save_desktop_settings(DesktopSettings(ipa_chart_layout="wikipedia"), data_dir)
+    assert load_desktop_settings(data_dir).ipa_chart_layout == "wikipedia"

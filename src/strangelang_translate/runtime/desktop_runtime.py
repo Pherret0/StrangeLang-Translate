@@ -108,6 +108,7 @@ class DesktopSettings(BaseModel):
     local_pack_paths: list[str] = Field(default_factory=list)
     check_for_updates: bool = True
     dismissed_update_version: str | None = None
+    ipa_chart_layout: Literal["official", "wikipedia"] = "official"
 
 
 def _settings_path(data_dir: Path | None = None, *, create: bool = False) -> Path:
