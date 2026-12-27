@@ -728,6 +728,21 @@ class ConlangAnalyser:
                 if 0 <= target_n < len(raw_words):
                     np_extra_feats.setdefault(target_n, {})["Definiteness"] = mk.split("=", 1)[1]
                     absorbed.add(i)
+            elif mk == "Poss=Al":
+                mk_feats = marker_cands[0].features
+                if "PossPerson" in mk_feats:
+                    target_n = i + 1 if source.syntax.genitive_order == "possessor_possessed" else i - 1
+                    if 0 <= target_n < len(raw_words):
+                        tf = np_extra_feats.setdefault(target_n, {})
+                        for pk in ("PossPerson", "PossNumber", "PossClusivity"):
+                            if pk in mk_feats:
+                                tf[pk] = mk_feats[pk]
+                        absorbed.add(i)
+                else:
+                    poss_n = i - 1 if source.syntax.genitive_order == "possessor_possessed" else i + 1
+                    if 0 <= poss_n < len(raw_words):
+                        np_roles[poss_n] = "Possessor"
+                        absorbed.add(i)
             elif mk.startswith("Role="):
                 target_n = i + 1 if source.syntax.adposition_order == "preposition" else i - 1
                 if 0 <= target_n < len(raw_words):
@@ -882,6 +897,55 @@ class ConlangAnalyser:
             elif r.pos == "ADJ":
                 adj_indices.append(orig)
 
+        def _is_anaphor(idx_i: int) -> bool:
+            rd = chosen_readings[idx_i]
+            return (
+                rd.concept_id in {"self|PRON", "each_other|PRON"}
+                or rd.features.get("Reflex") == "Yes"
+                or rd.features.get("Recip") == "Yes"
+            )
+
+        # Head-/zero-marked overt nominal possessor attachment (N1-1)
+        direct_poss_host: dict[int, int] = {}
+        if source.syntax.possession_locus in {"head", "zero"} or source.syntax.alienability_distinction:
+            to_move_poss: list[tuple[int, int]] = []
+            already_moved: set[int] = set()
+            for idx_pos, h_i in enumerate(core_args):
+                h_rd = chosen_readings[h_i]
+                if h_rd.pos not in {"NOUN", "PROPN"}:
+                    continue
+                h_has_poss3 = (
+                    h_rd.features.get("PossPerson") == "3"
+                    or np_extra_feats.get(h_i, {}).get("PossPerson") == "3"
+                )
+                if not h_has_poss3 and source.syntax.possession_locus != "zero":
+                    continue
+                p_i = h_i - 1 if source.syntax.genitive_order == "possessor_possessed" else h_i + 1
+                if p_i not in core_args or p_i in already_moved or p_i in poss_indices:
+                    continue
+                if _is_anaphor(p_i):
+                    continue
+                p_case = chosen_readings[p_i].features.get("Case")
+                if p_case not in {None, "Nom", "Abs"}:
+                    continue
+                if len(core_args) >= 3 or not has_overt_verb:
+                    to_move_poss.append((p_i, h_i))
+                    already_moved.add(p_i)
+                elif (
+                    len(core_args) == 2
+                    and h_has_poss3
+                    and ((p_i < verb_idx and h_i < verb_idx) or (p_i > verb_idx and h_i > verb_idx))
+                    and h_rd.features.get("Case") not in {"Acc", "Pat"}
+                ):
+                    to_move_poss.append((p_i, h_i))
+                    already_moved.add(p_i)
+            if to_move_poss:
+                moved_set = {p_i for p_i, _ in to_move_poss}
+                core_args = [ci for ci in core_args if ci not in moved_set]
+                for p_i, h_i in to_move_poss:
+                    poss_indices.append(p_i)
+                    direct_poss_host[p_i] = h_i
+
         nsubj_orig: int | None = None
         obj_orig: int | None = None
 
@@ -893,52 +957,58 @@ class ConlangAnalyser:
             obj_orig = acc_cands[0]
         elif len(core_args) == 1:
             c0 = core_args[0]
-            if chosen_readings[c0].features.get("Case") == "Acc":
+            if chosen_readings[c0].features.get("Case") == "Acc" or _is_anaphor(c0):
                 obj_orig = c0
             else:
                 nsubj_orig = c0
         elif len(core_args) >= 2:
             c0, c1 = core_args[0], core_args[1]
-            c0_case = chosen_readings[c0].features.get("Case")
-            c1_case = chosen_readings[c1].features.get("Case")
-            if c0_case == c1_case and c0_case is not None and "clause:syncretism" not in tags:
-                v_num = chosen_readings[verb_idx].features.get("Number")
-                n0_num = chosen_readings[c0].features.get("Number")
-                n1_num = chosen_readings[c1].features.get("Number")
-                agreement_ties = (v_num == n0_num) == (v_num == n1_num)
-                if agreement_ties and len(core_args) == 2 and c0_case == "Nom":
-                    s_before_o = source.syntax.clause_order.index("S") < source.syntax.clause_order.index("O")
-                    opt_a = AmbiguityOption(
-                        option_id="order=S_first",
-                        label=f"'{raw_words[c0]}' is Subject, '{raw_words[c1]}' is Object",
-                        detail=f"Case syncretism ({c0_case} == {c1_case}) with standard {source.syntax.clause_order} order.",
-                        confidence=0.65 if s_before_o else 0.35,
-                    )
-                    opt_b = AmbiguityOption(
-                        option_id="order=O_first",
-                        label=f"'{raw_words[c1]}' is Subject, '{raw_words[c0]}' is Object",
-                        detail="Topicalised / inverted constituent order.",
-                        confidence=0.35 if s_before_o else 0.65,
-                    )
-                    if disambiguation_mode != "auto":
-                        prompts.append(
-                            AmbiguityPrompt(
-                                prompt_id="clause:syncretism",
-                                kind="morphosyntactic_syncretism",
-                                token_index=c0,
-                                source_span=f"{raw_words[c0]} ... {raw_words[c1]}",
-                                context_sentence=text,
-                                question=f"Due to case syncretism, which argument is the subject in '{text}'?",
-                                options=[opt_a, opt_b] if s_before_o else [opt_b, opt_a],
-                                recommended_option_id=opt_a.option_id if s_before_o else opt_b.option_id,
-                            )
-                        )
-            syn_tag = tags.get("clause:syncretism")
-            s_before_o = source.syntax.clause_order.index("S") < source.syntax.clause_order.index("O")
-            if syn_tag == "order=O_first" or (syn_tag is None and not s_before_o):
-                obj_orig, nsubj_orig = c0, c1
+            c0_ana = _is_anaphor(c0)
+            c1_ana = _is_anaphor(c1)
+            if c0_ana != c1_ana:
+                obj_orig = c0 if c0_ana else c1
+                nsubj_orig = c1 if c0_ana else c0
             else:
-                nsubj_orig, obj_orig = c0, c1
+                c0_case = chosen_readings[c0].features.get("Case")
+                c1_case = chosen_readings[c1].features.get("Case")
+                if c0_case == c1_case and c0_case is not None and "clause:syncretism" not in tags:
+                    v_num = chosen_readings[verb_idx].features.get("Number")
+                    n0_num = chosen_readings[c0].features.get("Number")
+                    n1_num = chosen_readings[c1].features.get("Number")
+                    agreement_ties = (v_num == n0_num) == (v_num == n1_num)
+                    if agreement_ties and len(core_args) == 2 and c0_case == "Nom":
+                        s_before_o = source.syntax.clause_order.index("S") < source.syntax.clause_order.index("O")
+                        opt_a = AmbiguityOption(
+                            option_id="order=S_first",
+                            label=f"'{raw_words[c0]}' is Subject, '{raw_words[c1]}' is Object",
+                            detail=f"Case syncretism ({c0_case} == {c1_case}) with standard {source.syntax.clause_order} order.",
+                            confidence=0.65 if s_before_o else 0.35,
+                        )
+                        opt_b = AmbiguityOption(
+                            option_id="order=O_first",
+                            label=f"'{raw_words[c1]}' is Subject, '{raw_words[c0]}' is Object",
+                            detail="Topicalised / inverted constituent order.",
+                            confidence=0.35 if s_before_o else 0.65,
+                        )
+                        if disambiguation_mode != "auto":
+                            prompts.append(
+                                AmbiguityPrompt(
+                                    prompt_id="clause:syncretism",
+                                    kind="morphosyntactic_syncretism",
+                                    token_index=c0,
+                                    source_span=f"{raw_words[c0]} ... {raw_words[c1]}",
+                                    context_sentence=text,
+                                    question=f"Due to case syncretism, which argument is the subject in '{text}'?",
+                                    options=[opt_a, opt_b] if s_before_o else [opt_b, opt_a],
+                                    recommended_option_id=opt_a.option_id if s_before_o else opt_b.option_id,
+                                )
+                            )
+                syn_tag = tags.get("clause:syncretism")
+                s_before_o = source.syntax.clause_order.index("S") < source.syntax.clause_order.index("O")
+                if syn_tag == "order=O_first" or (syn_tag is None and not s_before_o):
+                    obj_orig, nsubj_orig = c0, c1
+                else:
+                    nsubj_orig, obj_orig = c0, c1
 
         def _find_host_noun(orig: int, prefer_before: bool) -> int:
             if prefer_before:
@@ -993,6 +1063,10 @@ class ConlangAnalyser:
             feats = dict(r.features)
             feats.update(stripped_clitic_feats.get(orig, {}))
             feats.update(np_extra_feats.get(orig, {}))
+            if r.concept_id == "each_other|PRON":
+                feats.setdefault("Recip", "Yes")
+            elif r.concept_id == "self|PRON":
+                feats.setdefault("Reflex", "Yes")
             if orig == verb_idx:
                 feats.update(verb_extra_feats)
                 head_id = -1
@@ -1012,11 +1086,14 @@ class ConlangAnalyser:
                 head_id = orig_to_new.get(_owning_verb(orig), new_root) if extra_verb_indices else new_root
                 dep_rel = "obj"
             elif orig in poss_indices:
-                prefer_before = (
-                    np_roles.get(orig) == "Possessor"
-                    and source.syntax.adposition_order == "preposition"
-                ) or (source.syntax.genitive_order == "possessed_possessor")
-                host_orig = _find_host_noun(orig, prefer_before=prefer_before)
+                if orig in direct_poss_host:
+                    host_orig = direct_poss_host[orig]
+                else:
+                    prefer_before = (
+                        np_roles.get(orig) == "Possessor"
+                        and source.syntax.adposition_order == "preposition"
+                    ) or (source.syntax.genitive_order == "possessed_possessor")
+                    host_orig = _find_host_noun(orig, prefer_before=prefer_before)
                 head_id = orig_to_new.get(host_orig, new_root)
                 dep_rel = "nmod:poss" if host_orig != verb_idx else "obl"
             elif orig in obl_args or feats.get("Case") in {
@@ -1124,6 +1201,47 @@ class ConlangAnalyser:
                     pos="NOUN",
                     features={"Number": "Sing"},
                     source_span=raw_words[v_orig],
+                )
+            )
+
+        # Reconstruct pronominal nmod:poss from head-marking PossPerson/PossNumber affixes (N1-1)
+        _poss_pron_by_pn = {
+            ("1", "Sing"): "i|PRON",
+            ("2", "Sing"): "you|PRON",
+            ("2", "Plur"): "you|PRON",
+            ("2", "Dual"): "you|PRON",
+            ("3", "Sing"): "he|PRON",
+            ("1", "Plur"): "we|PRON",
+            ("1", "Dual"): "we|PRON",
+            ("3", "Plur"): "they|PRON",
+            ("3", "Dual"): "they|PRON",
+        }
+        for tk in list(ir_tokens):
+            if "PossPerson" not in tk.features:
+                continue
+            if any(c.head_id == tk.token_id and c.dep_rel == "nmod:poss" for c in ir_tokens):
+                continue
+            p_pers = tk.features["PossPerson"]
+            p_num = tk.features.get("PossNumber", "Sing")
+            p_cid = _poss_pron_by_pn.get((p_pers, p_num))
+            if p_cid is None:
+                p_cid = (
+                    "we|PRON" if p_pers == "1"
+                    else ("you|PRON" if p_pers == "2" else "they|PRON")
+                )
+            p_feats = {"Person": p_pers, "Number": p_num, "Case": "Gen"}
+            if "PossClusivity" in tk.features:
+                p_feats["Clusivity"] = tk.features["PossClusivity"]
+            ir_tokens.append(
+                TokenIR(
+                    token_id=len(ir_tokens),
+                    head_id=tk.token_id,
+                    dep_rel="nmod:poss",
+                    concept_id=p_cid,
+                    pos="PRON",
+                    features=p_feats,
+                    semantic_role="Possessor",
+                    source_span="",
                 )
             )
 

@@ -13,6 +13,7 @@ from strangelang_translate.models.morphosyntax import (
     MorphParadigm,
     resolve_cell_accent,
     resolve_irregular_form,
+    resolve_poss_type,
 )
 from strangelang_translate.models.phonology import IPASegmenter, get_feature_engine
 from strangelang_translate.models.state import LanguageState
@@ -77,6 +78,28 @@ _STAGE_LEVEL_ADJECTIVES: frozenset[str] = frozenset({
 _NEGATIVE_INDEFINITES: frozenset[str] = frozenset({
     "nobody", "nothing", "never", "nowhere", "none", "no", "neither",
 })
+
+
+_REFLEXIVE_SPANS: frozenset[str] = frozenset({
+    "myself", "yourself", "himself", "herself", "itself", "ourselves", "yourselves", "themselves",
+})
+_RECIPROCAL_SPANS: frozenset[str] = frozenset({"each other", "one another"})
+
+
+def _is_reflexive_token(tok: TokenIR) -> bool:
+    return (
+        tok.features.get("Reflex") == "Yes"
+        or tok.concept_id == "self|PRON"
+        or (tok.source_span or "").lower() in _REFLEXIVE_SPANS
+    )
+
+
+def _is_reciprocal_token(tok: TokenIR) -> bool:
+    return (
+        tok.features.get("Recip") == "Yes"
+        or tok.concept_id == "each_other|PRON"
+        or (tok.source_span or "").lower() in _RECIPROCAL_SPANS
+    )
 
 
 def _silverstein_rank(tok: TokenIR, lex: Lexeme | None) -> int:
@@ -522,23 +545,43 @@ class ConlangGenerator:
                 ):
                     verb_features.setdefault(agr_k, subj_combined[agr_k])
 
-        # Detect reflexive object -> Voice=Refl when target marks reflexive voice (C1-5)
-        absorb_refl_obj = False
-        if (
-            obj is not None
-            and (obj.features.get("Reflex") == "Yes" or (obj.source_span or "").lower() in {
-                "myself", "yourself", "himself", "herself", "itself", "ourselves", "yourselves", "themselves"
-            })
-            and (
+        # Detect local reflexive / reciprocal voice absorption when target marks it (C1-5, N1-2)
+        def _apply_local_voice_absorb(
+            c_obj: TokenIR | None,
+            c_obls: list[TokenIR],
+            c_vf: dict[str, str],
+        ) -> set[int]:
+            has_refl = (
                 self._paradigm_has_feature(target, "VERB", "Voice", "Refl")
                 or "Voice=Refl" in target.syntax.analytic_markers
             )
-        ):
-            verb_features["Voice"] = "Refl"
-            absorb_refl_obj = True
+            has_recip = (
+                self._paradigm_has_feature(target, "VERB", "Voice", "Recip")
+                or "Voice=Recip" in target.syntax.analytic_markers
+            )
+            if c_obj is not None:
+                if _is_reciprocal_token(c_obj) and has_recip:
+                    c_vf["Voice"] = "Recip"
+                    return {c_obj.token_id}
+                if _is_reflexive_token(c_obj) and has_refl:
+                    c_vf["Voice"] = "Refl"
+                    return {c_obj.token_id}
+            if has_recip and "Voice" not in c_vf:
+                for ot in c_obls:
+                    if _is_reciprocal_token(ot) and (
+                        ot.dep_rel == "iobj" or ot.semantic_role in {"Recipient", "Comitative", None}
+                    ):
+                        c_vf["Voice"] = "Recip"
+                        return {ot.token_id}
+            return set()
+
+        main_obls_all = [
+            t for t in ir.children_of(root.token_id) if t.dep_rel in {"iobj", "obl", "vocative"}
+        ]
+        absorbed_voice_ids = _apply_local_voice_absorb(obj, main_obls_all, verb_features)
 
         # Polypersonal object indexing (ObjPerson / ObjNumber — C1-5)
-        if obj is not None and not absorb_refl_obj:
+        if obj is not None and obj.token_id not in absorbed_voice_ids:
             verb_features["ObjPerson"] = obj.features.get("Person", "3")
             verb_features["ObjNumber"] = obj.features.get("Number", "Sing")
         # Tri-personal indirect object indexing (IobjPerson / IobjNumber — E3-2)
@@ -546,7 +589,7 @@ class ConlangGenerator:
             (t for t in ir.children_of(root.token_id) if t.dep_rel == "iobj"),
             None,
         )
-        if iobj is not None and (
+        if iobj is not None and iobj.token_id not in absorbed_voice_ids and (
             self._paradigm_has_feature(target, "VERB", "IobjPerson", iobj.features.get("Person", "3"))
             or self._paradigm_has_feature(target, "VERB", "IobjNumber", iobj.features.get("Number", "Sing"))
         ):
@@ -1089,6 +1132,72 @@ class ConlangGenerator:
                     if self._marks_case_morphologically(target, head_lex, tok.pos, acc_feats, "Acc"):
                         tok_feats["Case"] = "Acc"
 
+            # Determine possession marking locus & alienability split before rendering head noun (N1-1)
+            head_mark_poss = False
+            dep_mark_poss = True
+            use_al_linker = False
+            poss_type: str | None = None
+            absorbed_poss = False
+            if poss and tok.pos in {"NOUN", "PROPN"}:
+                primary_poss = poss[0]
+                poss_person = (
+                    "3"
+                    if primary_poss.pos in {"NOUN", "PROPN"}
+                    else primary_poss.features.get("Person", "3")
+                )
+                poss_number = primary_poss.features.get("Number", "Sing")
+                poss_clus = primary_poss.features.get("Clusivity")
+                has_any_poss_aff = self._paradigm_has_poss_affix(target, head_lex, tok.pos)
+                locus = target.syntax.possession_locus
+                if target.syntax.alienability_distinction:
+                    poss_type = resolve_poss_type(head_lex, tok.concept_id)
+                    if poss_type == "Inal":
+                        head_mark_poss = has_any_poss_aff
+                        dep_mark_poss = locus == "double"
+                        use_al_linker = False
+                    else:
+                        if self._paradigm_has_poss_affix(target, head_lex, tok.pos, poss_type="Al"):
+                            head_mark_poss = True
+                            dep_mark_poss = locus == "double"
+                            use_al_linker = False
+                        elif "Poss=Al" in target.syntax.analytic_markers:
+                            head_mark_poss = False
+                            dep_mark_poss = False
+                            use_al_linker = True
+                        else:
+                            head_mark_poss = False
+                            dep_mark_poss = True
+                            use_al_linker = False
+                else:
+                    if locus == "dependent":
+                        head_mark_poss = False
+                        dep_mark_poss = True
+                    elif locus == "head":
+                        head_mark_poss = has_any_poss_aff
+                        dep_mark_poss = False
+                    elif locus == "double":
+                        head_mark_poss = has_any_poss_aff
+                        dep_mark_poss = True
+                    else:  # zero
+                        head_mark_poss = False
+                        dep_mark_poss = False
+                if head_mark_poss:
+                    tok_feats["PossPerson"] = poss_person
+                    tok_feats["PossNumber"] = poss_number
+                    if poss_clus:
+                        tok_feats["PossClusivity"] = poss_clus
+                    if poss_type:
+                        tok_feats["PossType"] = poss_type
+
+            # Populate PossPerson/PossNumber on reflexive pronoun stems that inflect possessively (e.g. kendi-m)
+            if (
+                _is_reflexive_token(tok)
+                and head_lex is not None
+                and self._paradigm_has_poss_affix(target, head_lex, head_lex.pos)
+            ):
+                tok_feats.setdefault("PossPerson", tok_feats.get("Person", "3"))
+                tok_feats.setdefault("PossNumber", tok_feats.get("Number", "Sing"))
+
             # Resolve noun/pronoun stem (handling calque_phrase overrides)
             head_surf, head_ipa, head_ev = self._render_token(
                 tok,
@@ -1185,7 +1294,82 @@ class ConlangGenerator:
 
             inline_poss_items: list[tuple[str, str, RenderedTokenEvent]] = []
             prep_poss_items: list[tuple[str, str, RenderedTokenEvent]] = []
+            unmarked_poss_case = "Abs" if target.syntax.alignment == "erg_abs" else "Nom"
             for p_tok in poss:
+                if head_mark_poss and not dep_mark_poss and not use_al_linker:
+                    if p_tok.pos == "PRON" and p_tok.features.get("Focus") != "Contrastive":
+                        visited_ids.add(p_tok.token_id)
+                        absorbed_poss = True
+                    else:
+                        p_items, _ = realize_np_parts(p_tok, unmarked_poss_case, None)
+                        inline_poss_items.extend(p_items)
+                    continue
+                if use_al_linker:
+                    al_ref = target.syntax.analytic_markers.get("Poss=Al")
+                    al_lex = target.find_lexeme_by_id_or_concept(al_ref) if al_ref else None
+                    if al_lex is not None:
+                        al_par = target.get_paradigm(al_lex.pos, al_lex.inflection_class)
+                        if al_par is not None and any("PossPerson" in a.features for a in al_par.affixes):
+                            clf_feats: dict[str, str] = {
+                                "PossPerson": (
+                                    "3"
+                                    if p_tok.pos in {"NOUN", "PROPN"}
+                                    else p_tok.features.get("Person", "3")
+                                ),
+                                "PossNumber": p_tok.features.get("Number", "Sing"),
+                            }
+                            if p_tok.features.get("Clusivity"):
+                                clf_feats["PossClusivity"] = p_tok.features["Clusivity"]
+                            clf_ipa, clf_tags = al_par.inflect(al_lex, clf_feats)
+                            clf_surf = render_lexeme_surface(target, al_lex, clf_feats, clf_ipa)
+                            clf_item = (
+                                clf_surf,
+                                "".join(clf_ipa),
+                                RenderedTokenEvent(
+                                    surface=clf_surf,
+                                    ipa="".join(clf_ipa),
+                                    concept_id="Poss=Al",
+                                    pos=al_lex.pos,
+                                    root_label="AL.POSS",
+                                    feature_tags=list(clf_tags),
+                                    is_analytic_marker=True,
+                                ),
+                            )
+                            if p_tok.pos == "PRON" and p_tok.features.get("Focus") != "Contrastive":
+                                visited_ids.add(p_tok.token_id)
+                                absorbed_poss = True
+                                inline_poss_items.append(clf_item)
+                            else:
+                                p_items, _ = realize_np_parts(p_tok, unmarked_poss_case, None)
+                                if target.syntax.genitive_order == "possessor_possessed":
+                                    inline_poss_items.extend(p_items + [clf_item])
+                                else:
+                                    inline_poss_items.extend([clf_item] + p_items)
+                        else:
+                            al_surf = render_lexeme_surface(target, al_lex, {}, al_lex.ipa)
+                            al_item = (
+                                al_surf,
+                                "".join(al_lex.ipa),
+                                RenderedTokenEvent(
+                                    surface=al_surf,
+                                    ipa="".join(al_lex.ipa),
+                                    concept_id="Poss=Al",
+                                    pos=al_lex.pos,
+                                    root_label="AL.POSS",
+                                    feature_tags=[],
+                                    is_analytic_marker=True,
+                                ),
+                            )
+                            p_items, _ = realize_np_parts(p_tok, unmarked_poss_case, None)
+                            if target.syntax.genitive_order == "possessor_possessed":
+                                inline_poss_items.extend(p_items + [al_item])
+                            else:
+                                inline_poss_items.extend([al_item] + p_items)
+                        continue
+                if not head_mark_poss and not dep_mark_poss and not use_al_linker:
+                    p_items, _ = realize_np_parts(p_tok, unmarked_poss_case, None)
+                    inline_poss_items.extend(p_items)
+                    continue
                 p_items, p_used_prep = realize_np_parts(p_tok, "Gen", "Possessor")
                 # Suffixaufnahme: stack head noun's outer Case suffix onto genitive possessor (E3-2)
                 if target.syntax.suffixaufnahme and role_case not in {"", "Nom", "Abs", "Gen"} and p_items:
@@ -1250,7 +1434,8 @@ class ConlangGenerator:
                 def_val = tok_feats.get("Definiteness")
                 num_val = tok_feats.get("Number", "Sing")
                 allow_article_with_poss = (
-                    not inline_poss_items or target.syntax.possessive_cooccurs_with_article
+                    (not inline_poss_items and not absorbed_poss)
+                    or target.syntax.possessive_cooccurs_with_article
                 )
                 det_id: str | None = None
                 if allow_article_with_poss and def_val and def_val != "Bare":
@@ -1707,6 +1892,13 @@ class ConlangGenerator:
                 c_obj_lex = (
                     self._resolve_lexeme(c_obj, dict(c_obj.features), target) if c_obj is not None else None
                 )
+                c_absorbed_voice = _apply_local_voice_absorb(c_obj, c_obls, c_vf)
+                if c_absorbed_voice:
+                    visited_ids.update(c_absorbed_voice)
+                    if c_obj is not None and c_obj.token_id in c_absorbed_voice:
+                        c_obj = None
+                    c_obls = [x for x in c_obls if x.token_id not in c_absorbed_voice]
+
                 c_subj_case, c_obj_case, c_voice_ov = _resolve_clause_cases(
                     c_root, c_subj, c_obj, c_subj_lex, c_obj_lex, is_main=is_main, c_vf=c_vf
                 )
@@ -2084,7 +2276,7 @@ class ConlangGenerator:
         incorporated_obj: tuple[list[str], str] | None = None
         if (
             obj is not None
-            and not absorb_refl_obj
+            and obj.token_id not in absorbed_voice_ids
             and target.syntax.noun_incorporation != "none"
             and obj.pos == "NOUN"
             and (
@@ -2100,7 +2292,10 @@ class ConlangGenerator:
                 incorporated_obj = (o_stem, obj.concept_id.split("|", 1)[0])
                 visited_ids.add(obj.token_id)
 
-        if obj is not None and (absorb_refl_obj or incorporated_obj is not None):
+        if absorbed_voice_ids:
+            visited_ids.update(absorbed_voice_ids)
+
+        if obj is not None and (obj.token_id in absorbed_voice_ids or incorporated_obj is not None):
             visited_ids.add(obj.token_id)
             obj_phrase: list[tuple[str, str, RenderedTokenEvent]] = []
         else:
@@ -2127,6 +2322,8 @@ class ConlangGenerator:
         obl_phrases: list[tuple[str, str, RenderedTokenEvent]] = []
         for t in ir.tokens:
             if t.head_id == root.token_id and t.dep_rel in {"iobj", "obl", "vocative"}:
+                if t.token_id in absorbed_voice_ids:
+                    continue
                 if t.dep_rel == "vocative":
                     role = "Vocative"
                 else:
@@ -2694,6 +2891,13 @@ class ConlangGenerator:
 
         if tok.pos == "PRON":
             cands = target.find_lexemes_by_concept(tok.concept_id, pos="PRON")
+            if not cands and (tok.concept_id == "self|PRON" or features.get("Reflex") == "Yes"):
+                cands = target.find_lexemes_by_concept("self|PRON", pos="PRON")
+                if not cands:
+                    cands = [
+                        l for l in target.lexicon.values()
+                        if l.pos == "PRON" and l.inherent_features.get("Reflex") == "Yes"
+                    ]
             if cands:
                 best = sorted(
                     cands,
@@ -3250,6 +3454,35 @@ class ConlangGenerator:
             for p in state.paradigms.values():
                 if p.pos == "NOUN" and any(a.features.get("Case") == case_name for a in p.affixes):
                     return True
+        return False
+
+    @staticmethod
+    def _paradigm_has_poss_affix(
+        state: LanguageState,
+        lex: Lexeme | None,
+        pos: UniversalPOS,
+        *,
+        poss_type: str | None = None,
+    ) -> bool:
+        def _matches(par: MorphParadigm) -> bool:
+            for aff in par.affixes:
+                if "PossPerson" not in aff.features:
+                    continue
+                if poss_type is not None and aff.features.get("PossType") != poss_type:
+                    continue
+                return True
+            return False
+
+        if lex is not None:
+            par = state.get_paradigm(lex.pos, lex.inflection_class)
+            if par is not None and _matches(par):
+                return True
+        par_def = state.get_paradigm(pos, "default")
+        if par_def is not None and _matches(par_def):
+            return True
+        for p in state.paradigms.values():
+            if p.pos == pos and _matches(p):
+                return True
         return False
 
     @staticmethod

@@ -643,10 +643,48 @@ class SpacyParserAdapter:
             ):
                 lemma = low_text[:-3]
             if upos == "PRON":
-                if lemma in {"you", "your", "yourself"}:
+                if lemma in {"you", "your"}:
                     feats["Person"] = "2"
                     feats.pop("Number", None)
                     underspecified.append("Number")
+                elif low_text == "myself" or lemma == "myself":
+                    feats["Person"] = "1"
+                    feats["Number"] = "Sing"
+                    feats["Reflex"] = "Yes"
+                elif low_text == "yourself" or lemma == "yourself":
+                    feats["Person"] = "2"
+                    feats["Number"] = "Sing"
+                    feats["Reflex"] = "Yes"
+                    underspecified = [u for u in underspecified if u != "Number"]
+                elif low_text == "himself" or lemma == "himself":
+                    feats["Person"] = "3"
+                    feats["Number"] = "Sing"
+                    feats["Gender"] = "Masc"
+                    feats["Reflex"] = "Yes"
+                elif low_text == "herself" or lemma == "herself":
+                    feats["Person"] = "3"
+                    feats["Number"] = "Sing"
+                    feats["Gender"] = "Fem"
+                    feats["Reflex"] = "Yes"
+                elif low_text == "itself" or lemma == "itself":
+                    feats["Person"] = "3"
+                    feats["Number"] = "Sing"
+                    feats["Gender"] = "Neut"
+                    feats["Reflex"] = "Yes"
+                elif low_text == "ourselves" or lemma == "ourselves":
+                    feats["Person"] = "1"
+                    feats["Number"] = "Plur"
+                    feats["Reflex"] = "Yes"
+                    if "Clusivity" not in underspecified:
+                        underspecified.append("Clusivity")
+                elif low_text == "yourselves" or lemma == "yourselves":
+                    feats["Person"] = "2"
+                    feats["Number"] = "Plur"
+                    feats["Reflex"] = "Yes"
+                elif low_text == "themselves" or lemma == "themselves":
+                    feats["Person"] = "3"
+                    feats["Number"] = "Plur"
+                    feats["Reflex"] = "Yes"
                 elif lemma in {"we", "us", "our"}:
                     feats["Person"] = "1"
                     feats["Number"] = "Plur"

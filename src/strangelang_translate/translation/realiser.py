@@ -144,6 +144,16 @@ _REFLEXIVE_BY_PERS_NUM: dict[tuple[str, str], str] = {
 }
 
 
+def _reflexive_surface(person: str, number: str, gender: str | None = None) -> str:
+    if person == "3" and number == "Sing":
+        if gender == "Fem":
+            return "herself"
+        if gender == "Neut":
+            return "itself"
+        return "himself"
+    return _REFLEXIVE_BY_PERS_NUM.get((person, number), "themselves")
+
+
 def _inflect_uk(lemma: str, tag: str, fallback_suffix: str) -> str:
     """Inflect an English word while preserving British English stems."""
     inf = getInflection(lemma, tag=tag)
@@ -319,20 +329,45 @@ class EnglishRealiser:
             words.extend(verb_words)
 
         if obj is not None:
-            words.extend(self._realise_np(ir, obj, is_subject=False, source_state=source_state))
+            words.extend(
+                self._realise_np(ir, obj, is_subject=False, source_state=source_state, clause_subj=subj)
+            )
+        subj_p = c_root.features.get("Person") or (subj.features.get("Person") if subj else "3")
+        subj_n = c_root.features.get("Number") or (subj.features.get("Number") if subj else "Sing")
+        subj_g = c_root.features.get("Gender") or (subj.features.get("Gender") if subj else None)
+        if subj_g is None and subj is not None:
+            if subj.concept_id == "she|PRON":
+                subj_g = "Fem"
+            elif subj.concept_id == "it|PRON":
+                subj_g = "Neut"
+        if obj is None and c_root.features.get("Voice") == "Refl":
+            words.append(_reflexive_surface(subj_p, subj_n, subj_g))
+        elif c_root.features.get("Voice") == "Recip":
+            has_obl_recip = any(
+                o.concept_id == "each_other|PRON" or o.features.get("Recip") == "Yes"
+                for o in obls
+            )
+            if obj is None and not has_obl_recip:
+                words.extend(["each", "other"])
+            elif obj is not None and not has_obl_recip:
+                words.extend(["to", "each", "other"])
 
         for cc_cl in ccomps:
             words.extend(self._realise_clause(ir, cc_cl, is_main=False, source_state=source_state))
 
         for comp in comps:
             if comp.pos in {"NOUN", "PRON", "PROPN"}:
-                words.extend(self._realise_np(ir, comp, is_subject=False, source_state=source_state))
+                words.extend(
+                    self._realise_np(ir, comp, is_subject=False, source_state=source_state, clause_subj=subj)
+                )
             else:
                 words.extend(self._realise_degree_mod(ir, comp, source_state=source_state))
 
         for obl in obls:
             if obl.dep_rel == "vocative" or obl.semantic_role == "Vocative" or obl.features.get("Case") == "Voc":
-                words.extend(self._realise_np(ir, obl, is_subject=False, source_state=source_state))
+                words.extend(
+                    self._realise_np(ir, obl, is_subject=False, source_state=source_state, clause_subj=subj)
+                )
             else:
                 prep = (
                     obl.features.get("Prep", "").replace("_", " ")
@@ -340,13 +375,9 @@ class EnglishRealiser:
                     or _ROLE_PREP.get(obl.semantic_role or "", "in")
                 )
                 words.append(prep)
-                words.extend(self._realise_np(ir, obl, is_subject=False, source_state=source_state))
-        if obj is None and c_root.features.get("Voice") == "Refl":
-            p_key = (
-                c_root.features.get("Person") or (subj.features.get("Person") if subj else "3"),
-                c_root.features.get("Number") or (subj.features.get("Number") if subj else "Sing"),
-            )
-            words.append(_REFLEXIVE_BY_PERS_NUM.get(p_key, "themselves"))
+                words.extend(
+                    self._realise_np(ir, obl, is_subject=False, source_state=source_state, clause_subj=subj)
+                )
 
         for adv in advs:
             words.extend(self._realise_degree_mod(ir, adv, source_state=source_state))
@@ -393,7 +424,20 @@ class EnglishRealiser:
         tok: TokenIR,
         is_subject: bool,
         source_state: LanguageState | None = None,
+        clause_subj: TokenIR | None = None,
     ) -> list[str]:
+        if tok.concept_id == "each_other|PRON" or tok.features.get("Recip") == "Yes":
+            return ["each", "other"]
+        if tok.concept_id == "self|PRON" or tok.features.get("Reflex") == "Yes":
+            p = tok.features.get("Person") or (clause_subj.features.get("Person") if clause_subj else "3")
+            n = tok.features.get("Number") or (clause_subj.features.get("Number") if clause_subj else "Sing")
+            g = tok.features.get("Gender") or (clause_subj.features.get("Gender") if clause_subj else None)
+            if g is None and clause_subj is not None:
+                if clause_subj.concept_id == "she|PRON":
+                    g = "Fem"
+                elif clause_subj.concept_id == "it|PRON":
+                    g = "Neut"
+            return [_reflexive_surface(p, n, g)]
         if tok.pos == "PRON":
             case = "Nom" if is_subject else "Acc"
             pron_w = _PRONOUN_SURFACES.get((tok.concept_id, case))

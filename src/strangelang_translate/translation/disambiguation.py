@@ -122,6 +122,8 @@ class AmbiguityPrompt(BaseModel):
 
 def _possessor_is_analytic_preposition(poss_tok: TokenIR, target: LanguageState) -> bool:
     """Return True if target will realise this possessor as an analytic post-nominal preposition."""
+    if target.syntax.possession_locus in {"head", "zero"}:
+        return False
     if target.syntax.adposition_order != "preposition":
         return False
     if "Role=Possessor" not in target.syntax.analytic_markers:

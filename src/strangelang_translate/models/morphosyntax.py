@@ -13,6 +13,42 @@ if TYPE_CHECKING:
     from strangelang_translate.models.phonology import FeatureEngine, ProsodyConfig
 
 
+INALIENABLE_NOUN_LEMMAS: frozenset[str] = frozenset(
+    {
+        # Body parts
+        "arm", "back", "beard", "belly", "blood", "body", "bone", "brain", "breath",
+        "cheek", "chest", "chin", "ear", "elbow", "eye", "face", "finger", "flesh",
+        "foot", "forehead", "hair", "hand", "head", "heart", "heel", "hip", "horn",
+        "jaw", "knee", "leg", "lip", "liver", "lung", "mouth", "nail", "neck", "nose",
+        "rib", "shoulder", "skin", "skull", "soul", "tail", "thigh", "throat", "thumb",
+        "toe", "tongue", "tooth", "wing", "wrist",
+        # Kinship
+        "aunt", "brother", "child", "cousin", "daughter", "family", "father",
+        "grandfather", "grandmother", "grandson", "granddaughter", "husband", "kin",
+        "mother", "nephew", "niece", "parent", "relative", "sibling", "sister", "son",
+        "uncle", "wife",
+        # Intimate / relational
+        "name", "shadow", "spirit", "voice", "home",
+    }
+)
+
+
+def resolve_poss_type(lexeme: Lexeme | None, concept_id: str) -> Literal["Inal", "Al"]:
+    """Resolve whether a noun is inalienable (``Inal``) or alienable (``Al``)."""
+    if lexeme is not None:
+        explicit = lexeme.inherent_features.get("PossType")
+        if explicit in {"Inal", "Al"}:
+            return explicit  # type: ignore[return-value]
+    candidates: list[str] = [concept_id]
+    if lexeme is not None:
+        candidates.extend(lexeme.concepts)
+    for cid in candidates:
+        lemma = cid.split("|", 1)[0].lower().replace("_", " ").strip()
+        if lemma in INALIENABLE_NOUN_LEMMAS:
+            return "Inal"
+    return "Al"
+
+
 def normalise_accent_effect(val: str | None) -> str | None:
     """Normalise affix accent effect aliases (e.g. ``force_2`` -> ``2``)."""
     if val is None:
@@ -1245,6 +1281,8 @@ class SyntaxProfile(BaseModel):
     suffixaufnahme: bool = False
     clitics: list[CliticRule] = Field(default_factory=list)
     possessive_cooccurs_with_article: bool = False
+    possession_locus: Literal["dependent", "head", "double", "zero"] = "dependent"
+    alienability_distinction: bool = False
     title_takes_article: bool = False
     unregistered_proper_noun_case: Literal["indeclinable", "assimilated", "all"] = "indeclinable"
     proper_noun_takes_article: Literal["none", "non_vocative"] = "none"

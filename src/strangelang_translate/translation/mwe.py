@@ -122,9 +122,18 @@ _ANIMATE_COMITATIVE_LEMMAS: frozenset[str] = frozenset({
     "dog", "cat", "horse", "wolf", "bird", "companion", "partner", "family",
 })
 
-_REFLEXIVE_PRONS: frozenset[str] = frozenset({
-    "myself", "yourself", "himself", "herself", "itself", "ourselves", "yourselves", "themselves",
-})
+_REFLEXIVE_PRON_FEATURES: dict[str, dict[str, str]] = {
+    "myself": {"Person": "1", "Number": "Sing", "Reflex": "Yes", "PronType": "Prs"},
+    "yourself": {"Person": "2", "Number": "Sing", "Reflex": "Yes", "PronType": "Prs"},
+    "himself": {"Person": "3", "Number": "Sing", "Gender": "Masc", "Reflex": "Yes", "PronType": "Prs"},
+    "herself": {"Person": "3", "Number": "Sing", "Gender": "Fem", "Reflex": "Yes", "PronType": "Prs"},
+    "itself": {"Person": "3", "Number": "Sing", "Gender": "Neut", "Reflex": "Yes", "PronType": "Prs"},
+    "ourselves": {"Person": "1", "Number": "Plur", "Reflex": "Yes", "PronType": "Prs"},
+    "yourselves": {"Person": "2", "Number": "Plur", "Reflex": "Yes", "PronType": "Prs"},
+    "themselves": {"Person": "3", "Number": "Plur", "Reflex": "Yes", "PronType": "Prs"},
+}
+
+_REFLEXIVE_PRONS: frozenset[str] = frozenset(_REFLEXIVE_PRON_FEATURES.keys())
 
 PERSON_TITLES: set[str] = {
     "captain",
@@ -725,6 +734,27 @@ class MWENormaliser:
                 absorbed_ids.add(tokens[i + 1].token_id)
                 absorbed_ids.add(tokens[i + 2].token_id)
 
+        # 1b. Reciprocal pronoun MWE collapse: "each other" / "one another" -> each_other|PRON (N1-2)
+        for i in range(len(tokens) - 1):
+            t1, t2 = tokens[i], tokens[i + 1]
+            if t1.token_id in absorbed_ids or t2.token_id in absorbed_ids:
+                continue
+            if (t1.text.lower(), t2.text.lower()) in {("each", "other"), ("one", "another")}:
+                head_tok = t1 if t2.head_id == t1.token_id else t2
+                dep_tok = t2 if head_tok.token_id == t1.token_id else t1
+                absorbed_ids.add(dep_tok.token_id)
+                for other in tokens:
+                    if other.token_id not in {head_tok.token_id, dep_tok.token_id} and other.head_id == dep_tok.token_id:
+                        reparent[other.token_id] = (head_tok.token_id, other.dep_rel)
+                merged_concepts[head_tok.token_id] = (
+                    "each_other|PRON",
+                    f"{t1.text} {t2.text}",
+                )
+                pos_overrides[head_tok.token_id] = "PRON"
+                extra_features.setdefault(head_tok.token_id, {}).update(
+                    {"Recip": "Yes", "PronType": "Rcp", "Person": "3", "Number": "Plur"}
+                )
+
         # 2. Phrasal verbs (verb + prt or verb + registered prep)
         for tok in tokens:
             if tok.token_id in absorbed_ids:
@@ -901,9 +931,10 @@ class MWENormaliser:
             if t.upos == "VERB" and "Tense" not in feats:
                 feats["Tense"] = "Pres"
 
-            # Mark reflexive object pronouns explicitly (C1-5)
-            if t.text.lower() in _REFLEXIVE_PRONS:
-                feats["Reflex"] = "Yes"
+            # Mark reflexive object pronouns explicitly (C1-5, N1-2)
+            refl_feats = _REFLEXIVE_PRON_FEATURES.get(t.text.lower())
+            if refl_feats is not None and t.token_id not in merged_concepts:
+                feats.update(refl_feats)
 
             # Canonicalise concept ID (mapping US spellings onto British canonical concepts)
             norm_lemma = _normalise_to_uk_lemma(t.lemma)
@@ -912,6 +943,15 @@ class MWENormaliser:
             if t.token_id in merged_concepts:
                 cid, span = merged_concepts[t.token_id]
                 pos = eff_pos if t.token_id in pos_overrides else "VERB"
+            elif refl_feats is not None:
+                eff_pos = "PRON"
+                cid = "self|PRON"
+                span = t.text
+                pos = "PRON"
+                if t.text.lower() == "yourself":
+                    under = [u for u in under if u != "Number"]
+                elif t.text.lower() == "ourselves" and "Clusivity" not in under:
+                    under.append("Clusivity")
             elif eff_pos == "PRON":
                 cid = _PRON_LEMMAS.get(t.lemma, f"{norm_lemma}|PRON")
                 span = t.text
