@@ -475,6 +475,38 @@ class ReverseIndex(BaseModel):
                                         )
                                     )
 
+            # Synchronic stem mutation reversible lookup (N2-10)
+            if par.stem_mutations and not results:
+                from strangelang_translate.models.stem_mutations import invert_stem_mutation_candidates
+
+                cands_ipa_sm = source.phonology.orthography_to_ipa_candidates(surface_norm, max_candidates=4)
+                for p_seq in cands_ipa_sm:
+                    for sm in par.stem_mutations:
+                        for base_ipa in invert_stem_mutation_candidates(p_seq, sm):
+                            base_key = _norm(source.phonology.ipa_to_orthography(base_ipa))
+                            for sr in self.stem_map.get(base_key, []):
+                                if sr.pos != par.pos or sr.inflection_class != par.inflection_class:
+                                    continue
+                                lx = source.lexicon.get(sr.lexeme_id)
+                                if lx is None:
+                                    continue
+                                merged_f = {**sr.inherent_features, **sm.features}
+                                inf_ipa, _ = par.inflect(lx, merged_f)
+                                acc = resolve_cell_accent(lx, merged_f, par, source.phonology.prosody)
+                                if _norm(render_lexeme_surface(source, lx, merged_f, inf_ipa, accent=acc)) == surface_norm:
+                                    sig = (sr.lexeme_id, sr.concept_id, tuple(sorted(merged_f.items())))
+                                    if sig not in seen:
+                                        seen.add(sig)
+                                        results.append(
+                                            CandidateReading(
+                                                lexeme_id=sr.lexeme_id,
+                                                concept_id=sr.concept_id,
+                                                pos=sr.pos,
+                                                features=merged_f,
+                                                frequency=sr.frequency,
+                                            )
+                                        )
+
         return results
 
 
@@ -711,6 +743,40 @@ class ConlangAnalyser:
             elif mk.startswith("Voice="):
                 verb_extra_feats["Voice"] = mk.split("=", 1)[1]
                 absorbed.add(i)
+            elif mk.startswith("Evident="):
+                verb_extra_feats["Evident"] = mk.split("=", 1)[1]
+                absorbed.add(i)
+            elif mk.startswith("Mirative="):
+                verb_extra_feats["Mirative"] = mk.split("=", 1)[1]
+                absorbed.add(i)
+            elif mk.startswith("Polite="):
+                verb_extra_feats["Polite"] = mk.split("=", 1)[1]
+                absorbed.add(i)
+            elif mk.startswith("SwitchRef="):
+                verb_extra_feats["SwitchRef"] = mk.split("=", 1)[1]
+                absorbed.add(i)
+            elif mk.startswith("Discourse="):
+                verb_extra_feats["Discourse"] = mk.split("=", 1)[1]
+                absorbed.add(i)
+            elif mk.startswith("Clf="):
+                absorbed.add(i)
+            elif mk.startswith("Specificity="):
+                step_sp = 1 if source.syntax.det_noun_order == "det_noun" else -1
+                tn_sp = i + step_sp
+                if 0 <= tn_sp < len(raw_words):
+                    np_extra_feats.setdefault(tn_sp, {})["Specificity"] = mk.split("=", 1)[1]
+                    absorbed.add(i)
+            elif mk.startswith("InfoStruct="):
+                step_is = 1 if source.syntax.adposition_order == "preposition" else -1
+                tn_is = i + step_is
+                if 0 <= tn_is < len(raw_words):
+                    np_extra_feats.setdefault(tn_is, {})["InfoStruct"] = mk.split("=", 1)[1]
+                    absorbed.add(i)
+            elif mk == "Exist=Pos":
+                verb_extra_feats["Exist"] = "Pos"
+            elif mk == "Exist=Neg":
+                verb_extra_feats["Exist"] = "Neg"
+                verb_extra_feats["Polarity"] = "Neg"
             elif mk.startswith("Degree="):
                 for step in (1, -1):
                     tn = i + step
@@ -728,7 +794,7 @@ class ConlangAnalyser:
                 if 0 <= target_n < len(raw_words):
                     np_extra_feats.setdefault(target_n, {})["Definiteness"] = mk.split("=", 1)[1]
                     absorbed.add(i)
-            elif mk == "Poss=Al":
+            elif mk.startswith("PossClf=") or mk == "Poss=Al":
                 mk_feats = marker_cands[0].features
                 if "PossPerson" in mk_feats:
                     target_n = i + 1 if source.syntax.genitive_order == "possessor_possessed" else i - 1
@@ -905,9 +971,9 @@ class ConlangAnalyser:
                 or rd.features.get("Recip") == "Yes"
             )
 
-        # Head-/zero-marked overt nominal possessor attachment (N1-1)
+        # Head-/zero-marked & construct-state overt nominal possessor attachment (N1-1, N2-5)
         direct_poss_host: dict[int, int] = {}
-        if source.syntax.possession_locus in {"head", "zero"} or source.syntax.alienability_distinction:
+        if source.syntax.possession_locus in {"head", "zero"} or source.syntax.alienability_distinction or source.syntax.construct_state:
             to_move_poss: list[tuple[int, int]] = []
             already_moved: set[int] = set()
             for idx_pos, h_i in enumerate(core_args):
@@ -918,7 +984,11 @@ class ConlangAnalyser:
                     h_rd.features.get("PossPerson") == "3"
                     or np_extra_feats.get(h_i, {}).get("PossPerson") == "3"
                 )
-                if not h_has_poss3 and source.syntax.possession_locus != "zero":
+                h_is_const = (
+                    h_rd.features.get("State") == "Const"
+                    or np_extra_feats.get(h_i, {}).get("State") == "Const"
+                )
+                if not h_has_poss3 and not h_is_const and source.syntax.possession_locus != "zero":
                     continue
                 p_i = h_i - 1 if source.syntax.genitive_order == "possessor_possessed" else h_i + 1
                 if p_i not in core_args or p_i in already_moved or p_i in poss_indices:
@@ -928,7 +998,7 @@ class ConlangAnalyser:
                 p_case = chosen_readings[p_i].features.get("Case")
                 if p_case not in {None, "Nom", "Abs"}:
                     continue
-                if len(core_args) >= 3 or not has_overt_verb:
+                if len(core_args) >= 3 or not has_overt_verb or h_is_const:
                     to_move_poss.append((p_i, h_i))
                     already_moved.add(p_i)
                 elif (
@@ -1043,6 +1113,8 @@ class ConlangAnalyser:
                 rel_kind = "ccomp" if sc_lem == "that" else "advcl"
                 extra_verb_attach[ev_idx] = (verb_idx, rel_kind)
                 marker_attach[prev_sc] = (ev_idx, "mark")
+            elif chosen_readings[ev_idx].features.get("VerbForm") == "Conv":
+                extra_verb_attach[ev_idx] = (verb_idx, "advcl")
             elif prev_cc is not None:
                 extra_verb_attach[ev_idx] = (verb_idx, "conj")
                 marker_attach[prev_cc] = (ev_idx, "cc")
@@ -1203,6 +1275,26 @@ class ConlangAnalyser:
                     source_span=raw_words[v_orig],
                 )
             )
+
+        # Normalise Exist=Pos/Exist=Neg verb tokens to be|VERB & tag applicative roles (N2-3, N2-9)
+        _appl_role_map = {
+            "ApplBen": "Beneficiary",
+            "ApplIns": "Instrument",
+            "ApplLoc": "Location",
+            "ApplCom": "Comitative",
+            "ApplMal": "Malefactive",
+        }
+        root_tok_ref = next((tk for tk in ir_tokens if tk.token_id == new_root), None)
+        if root_tok_ref is not None:
+            if root_tok_ref.features.get("Exist") in {"Pos", "Neg"}:
+                root_tok_ref.concept_id = "be|VERB"
+            appl_role = _appl_role_map.get(root_tok_ref.features.get("Voice", ""))
+            if appl_role:
+                for tk in ir_tokens:
+                    if tk.head_id == new_root and tk.dep_rel == "obj" and not tk.semantic_role:
+                        tk.dep_rel = "obl"
+                        tk.semantic_role = appl_role
+                        break
 
         # Reconstruct pronominal nmod:poss from head-marking PossPerson/PossNumber affixes (N1-1)
         _poss_pron_by_pn = {

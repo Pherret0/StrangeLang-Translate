@@ -23,6 +23,7 @@ class TokenIR(BaseModel):
     source_span: str = ""
     proper_noun_literal: str | None = None
     forced_lexeme_id: str | None = None
+    coref_group: str | None = None
 
 
 class SentenceIR(BaseModel):

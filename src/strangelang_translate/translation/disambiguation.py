@@ -543,6 +543,156 @@ class AsymmetryDetector:
                             category="deixis",
                         )
                     )
+
+            # 5. Tier 2 Silent-Default Evidentiality prompt (N2-1)
+            if (
+                tok.pos == "VERB"
+                and target.syntax.evidentiality_system != "none"
+                and "Evident" not in tok.features
+                and tok.token_id == ir.root_id
+            ):
+                pid = f"tok_{tok.token_id}:silent:Evident"
+                if pid not in tags:
+                    ev_sets: dict[str, list[tuple[str, str, str]]] = {
+                        "two_way": [
+                            ("Dir", "Direct / Firsthand", "Default unmarked direct evidence."),
+                            ("Ind", "Indirect (Inferred / Reported)", "Non-firsthand evidence."),
+                        ],
+                        "three_way": [
+                            ("Dir", "Direct / Firsthand", "Default unmarked direct evidence."),
+                            ("Inf", "Inferred", "Inferred from visible results or traces."),
+                            ("Rep", "Reported / Hearsay", "Learned second-hand."),
+                        ],
+                        "four_way": [
+                            ("Vis", "Visual / Direct", "Default unmarked visual evidence."),
+                            ("NonVis", "Non-Visual Sensory", "Heard, felt, or smelled directly."),
+                            ("Inf", "Inferred", "Inferred from evidence."),
+                            ("Rep", "Reported / Hearsay", "Learned second-hand."),
+                        ],
+                        "five_way": [
+                            ("Vis", "Visual / Direct", "Default unmarked visual evidence."),
+                            ("NonVis", "Non-Visual Sensory", "Heard, felt, or smelled directly."),
+                            ("Inf", "Inferred", "Inferred from physical traces."),
+                            ("Rep", "Reported / Hearsay", "Learned second-hand."),
+                            ("Assum", "Assumed", "Assumed from general knowledge."),
+                        ],
+                    }
+                    choices = ev_sets.get(target.syntax.evidentiality_system, ev_sets["two_way"])
+                    ev_opts = [
+                        AmbiguityOption(
+                            option_id=f"Evident={code}",
+                            label=lbl,
+                            detail=det,
+                            confidence=0.8 if idx_c == 0 else 0.2 / max(1, len(choices) - 1),
+                            feature_patch={"Evident": code},
+                        )
+                        for idx_c, (code, lbl, det) in enumerate(choices)
+                    ]
+                    prompts.append(
+                        AmbiguityPrompt(
+                            prompt_id=pid,
+                            kind="information_asymmetry",
+                            token_index=tok.token_id,
+                            source_span=tok.source_span or tok.concept_id,
+                            context_sentence=ir.raw_text,
+                            question=f"'{target.metadata.name}' marks evidentiality on '{tok.source_span or tok.concept_id}'.",
+                            options=ev_opts,
+                            recommended_option_id=ev_opts[0].option_id,
+                            severity="silent_default",
+                            category="evidentiality",
+                        )
+                    )
+
+            # 6. Tier 2 Silent-Default Honorific / Speech Level prompt (N2-6)
+            if (
+                tok.pos == "VERB"
+                and tok.token_id == ir.root_id
+                and target.syntax.honorific_system != "none"
+                and "Polite" not in tok.features
+            ):
+                pid = f"tok_{tok.token_id}:silent:Polite"
+                if pid not in tags:
+                    pol_sets: dict[str, list[tuple[str, str, str]]] = {
+                        "tv_binary": [
+                            ("Infm", "Familiar (T)", "Default unmarked familiar register."),
+                            ("Form", "Formal / Respectful (V)", "Polite or distant register."),
+                        ],
+                        "keigo": [
+                            ("Plain", "Plain (Futsū)", "Default unmarked plain register."),
+                            ("Polite", "Polite (Teineigo)", "Polite addressee honorific."),
+                            ("Humble", "Humble (Kenjōgo)", "Subject-humbling honorific."),
+                            ("Exalted", "Exalted (Sonkeigo)", "Subject-exalting honorific."),
+                        ],
+                        "javanese": [
+                            ("Ngoko", "Ngoko (Low / Casual)", "Default unmarked familiar level."),
+                            ("Madya", "Madya (Mid / Neutral)", "Semi-polite level."),
+                            ("Krama", "Krama (High / Deferential)", "High polite level."),
+                        ],
+                    }
+                    p_choices = pol_sets.get(target.syntax.honorific_system, pol_sets["tv_binary"])
+                    pol_opts = [
+                        AmbiguityOption(
+                            option_id=f"Polite={code}",
+                            label=lbl,
+                            detail=det,
+                            confidence=0.8 if idx_p == 0 else 0.2 / max(1, len(p_choices) - 1),
+                            feature_patch={"Polite": code},
+                        )
+                        for idx_p, (code, lbl, det) in enumerate(p_choices)
+                    ]
+                    prompts.append(
+                        AmbiguityPrompt(
+                            prompt_id=pid,
+                            kind="information_asymmetry",
+                            token_index=tok.token_id,
+                            source_span=tok.source_span or tok.concept_id,
+                            context_sentence=ir.raw_text,
+                            question=f"'{target.metadata.name}' marks speech level / honorifics.",
+                            options=pol_opts,
+                            recommended_option_id=pol_opts[0].option_id,
+                            severity="silent_default",
+                            category="honorifics",
+                        )
+                    )
+
+            # 7. Tier 2 Silent-Default Specificity prompt (N2-5)
+            if (
+                tok.pos == "NOUN"
+                and target.syntax.specificity_marking
+                and tok.features.get("Definiteness") == "Ind"
+                and "Specificity" not in tok.features
+            ):
+                pid = f"tok_{tok.token_id}:silent:Specificity"
+                if pid not in tags:
+                    prompts.append(
+                        AmbiguityPrompt(
+                            prompt_id=pid,
+                            kind="information_asymmetry",
+                            token_index=tok.token_id,
+                            source_span=tok.source_span or tok.concept_id,
+                            context_sentence=ir.raw_text,
+                            question=f"'{target.metadata.name}' distinguishes specific vs non-specific indefinite nouns for '{tok.source_span or tok.concept_id}'.",
+                            options=[
+                                AmbiguityOption(
+                                    option_id="Specificity=Spec",
+                                    label="Specific ('a certain…')",
+                                    detail="Speaker has a particular referent in mind.",
+                                    confidence=0.65,
+                                    feature_patch={"Specificity": "Spec"},
+                                ),
+                                AmbiguityOption(
+                                    option_id="Specificity=NonSpec",
+                                    label="Non-Specific ('any / some…')",
+                                    detail="No particular referent implied.",
+                                    confidence=0.35,
+                                    feature_patch={"Specificity": "NonSpec"},
+                                ),
+                            ],
+                            recommended_option_id="Specificity=Spec",
+                            severity="silent_default",
+                            category="specificity",
+                        )
+                    )
         return prompts
 
     @staticmethod

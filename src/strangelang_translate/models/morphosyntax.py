@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from strangelang_translate.models.lexicon import Lexeme, UniversalPOS, parse_feature_key, serialise_feature_key
 from strangelang_translate.models.segment import parse_segment
+from strangelang_translate.models.stem_mutations import StemMutationRule, apply_stem_mutation
 
 if TYPE_CHECKING:
     from strangelang_translate.models.phonology import FeatureEngine, ProsodyConfig
@@ -47,6 +48,71 @@ def resolve_poss_type(lexeme: Lexeme | None, concept_id: str) -> Literal["Inal",
         if lemma in INALIENABLE_NOUN_LEMMAS:
             return "Inal"
     return "Al"
+
+
+MASS_NOUN_LEMMAS: frozenset[str] = frozenset(
+    {
+        "water", "blood", "fire", "snow", "rain", "wind", "sand", "gold", "silver",
+        "iron", "wood", "meat", "milk", "food", "air", "salt", "dust", "mud", "ash",
+        "smoke", "ice", "grass", "oil", "honey", "wine", "bread", "stone", "flesh",
+    }
+)
+
+CLASSIFIER_BY_LEMMA: dict[str, str] = {
+    # Human
+    "man": "HUM", "woman": "HUM", "person": "HUM", "child": "HUM", "boy": "HUM", "girl": "HUM",
+    "king": "HUM", "queen": "HUM", "mother": "HUM", "father": "HUM", "brother": "HUM",
+    "sister": "HUM", "son": "HUM", "daughter": "HUM", "friend": "HUM", "warrior": "HUM",
+    "teacher": "HUM", "doctor": "HUM", "hunter": "HUM", "husband": "HUM", "wife": "HUM",
+    # Animate non-human
+    "dog": "ANIM", "cat": "ANIM", "horse": "ANIM", "wolf": "ANIM", "bird": "ANIM",
+    "fish": "ANIM", "bear": "ANIM", "deer": "ANIM", "fox": "ANIM", "snake": "ANIM",
+    "cow": "ANIM", "bull": "ANIM", "sheep": "ANIM", "goat": "ANIM", "pig": "ANIM",
+    # Long / rigid
+    "sword": "LONG", "spear": "LONG", "tree": "LONG", "stick": "LONG", "road": "LONG",
+    "river": "LONG", "bone": "LONG", "arrow": "LONG", "knife": "LONG", "staff": "LONG",
+    # Flat
+    "leaf": "FLAT", "book": "FLAT", "cloth": "FLAT", "skin": "FLAT", "shield": "FLAT",
+    "table": "FLAT", "door": "FLAT", "map": "FLAT", "letter": "FLAT",
+    # Round
+    "stone": "ROUND", "apple": "ROUND", "star": "ROUND", "sun": "ROUND", "moon": "ROUND",
+    "eye": "ROUND", "head": "ROUND", "egg": "ROUND", "ball": "ROUND", "ring": "ROUND",
+    "fruit": "ROUND", "seed": "ROUND",
+}
+
+
+def resolve_countability(lexeme: Lexeme | None, concept_id: str) -> Literal["Count", "Mass"]:
+    """Resolve whether a noun behaves as ``Count`` or ``Mass``."""
+    if lexeme is not None:
+        explicit = lexeme.inherent_features.get("Countability")
+        if explicit in {"Count", "Mass"}:
+            return explicit  # type: ignore[return-value]
+    candidates = [concept_id]
+    if lexeme is not None:
+        candidates.extend(lexeme.concepts)
+    for cid in candidates:
+        lemma = cid.split("|", 1)[0].lower().replace("_", " ").strip()
+        if lemma in MASS_NOUN_LEMMAS:
+            return "Mass"
+    return "Count"
+
+
+def resolve_noun_classifier(lexeme: Lexeme | None, concept_id: str) -> str:
+    """Resolve sortal/mensural classifier tag for a noun (e.g. ``HUM``, ``ANIM``, ``LONG``, ``MEAS``, ``GEN``)."""
+    if lexeme is not None:
+        explicit = lexeme.inherent_features.get("Classifier")
+        if explicit:
+            return explicit.upper()
+    candidates = [concept_id]
+    if lexeme is not None:
+        candidates.extend(lexeme.concepts)
+    for cid in candidates:
+        lemma = cid.split("|", 1)[0].lower().replace("_", " ").strip()
+        if lemma in CLASSIFIER_BY_LEMMA:
+            return CLASSIFIER_BY_LEMMA[lemma]
+    if resolve_countability(lexeme, concept_id) == "Mass":
+        return "MEAS"
+    return "GEN"
 
 
 def normalise_accent_effect(val: str | None) -> str | None:
@@ -790,6 +856,7 @@ class MorphParadigm(BaseModel):
     inflection_class: str = "default"
     stem_strip_ipa: list[str] = Field(default_factory=list)
     affixes: list[AffixRule] = Field(default_factory=list)
+    stem_mutations: list[StemMutationRule] = Field(default_factory=list)
     obligatory_dimensions: list[str] = Field(default_factory=list)
     productive: bool = True
     productive_locked: bool = False
@@ -819,6 +886,28 @@ class MorphParadigm(BaseModel):
             rule.slot = mapping.get((rule.position, rule.slot), 1)
         return mapping
 
+    def _select_stem_mutations(
+        self,
+        target_features: dict[str, str],
+        only_uncovered: bool = False,
+        stem_ipa: list[str] | None = None,
+    ) -> list[StemMutationRule]:
+        if not self.stem_mutations:
+            return []
+        effective_features = _effective_case_features(target_features, self.affixes)
+        selected: list[StemMutationRule] = []
+        for sm in self.stem_mutations:
+            if not sm.features:
+                continue
+            if only_uncovered and not any(k in effective_features for k in sm.features):
+                continue
+            if not sm.matches(effective_features):
+                continue
+            if stem_ipa and sm.conditioning_env and not affix_conditioning_matches(sm.conditioning_env, stem_ipa):
+                continue
+            selected.append(sm)
+        return selected
+
     def _apply_affix_bundle_to_stem(
         self,
         stem_ipa: list[str],
@@ -831,8 +920,14 @@ class MorphParadigm(BaseModel):
         template_rules: list[AffixRule] | tuple[AffixRule, ...] = (),
         disfix_rules: list[AffixRule] | tuple[AffixRule, ...] = (),
         metathesis_rules: list[AffixRule] | tuple[AffixRule, ...] = (),
+        stem_mut_rules: list[StemMutationRule] | tuple[StemMutationRule, ...] = (),
     ) -> tuple[list[str], list[str], list[str], list[str]]:
         stem_out = list(stem_ipa)
+        sm_gloss: list[str] = []
+        for sm_rule in stem_mut_rules:
+            stem_out, did_mut = apply_stem_mutation(stem_out, sm_rule)
+            if did_mut:
+                sm_gloss.append(sm_rule.format_gloss())
         for trule in template_rules:
             if trule.template_pattern:
                 stem_out = apply_templatic_pattern(stem_out, trule.template_pattern)
@@ -865,7 +960,7 @@ class MorphParadigm(BaseModel):
             circ_sufs.extend(crule.circumfix_suffix_ipa)
         prefixes = [p for r in pref_rules for p in r.ipa] + circ_prefs + red_prefs
         suffixes = red_sufs + circ_sufs + [p for r in suf_rules for p in r.ipa]
-        gloss = [
+        gloss = sm_gloss + [
             r.format_gloss()
             for r in (
                 list(template_rules)
@@ -957,8 +1052,11 @@ class MorphParadigm(BaseModel):
         dis_r, met_r = self._select_disfix_and_metathesis(
             merged_features, only_uncovered=False, stem_ipa=stem
         )
+        sm_r = self._select_stem_mutations(
+            merged_features, only_uncovered=False, stem_ipa=stem
+        )
         return self._apply_affix_bundle_to_stem(
-            stem, pref_r, inf_r, suf_r, circ_r, red_r, sup_r, tmp_r, dis_r, met_r
+            stem, pref_r, inf_r, suf_r, circ_r, red_r, sup_r, tmp_r, dis_r, met_r, sm_r
         )
 
     def inflect(self, lexeme: Lexeme, target_features: dict[str, str]) -> tuple[list[str], list[str]]:
@@ -1062,7 +1160,7 @@ class MorphParadigm(BaseModel):
 
     def estimated_cell_count(self) -> int:
         """Compute reachable distinct feature-bundle count without allocating the full grid."""
-        if not self.affixes:
+        if not self.affixes and not self.stem_mutations:
             return 1
         slots: dict[tuple[str, int], set[str]] = {}
         oblig = set(self.obligatory_dimensions)
@@ -1072,6 +1170,9 @@ class MorphParadigm(BaseModel):
             slots.setdefault(sk, set()).add(serialise_feature_key(rule.features))
             if any(d in oblig for d in rule.features):
                 slot_has_oblig[sk] = True
+        for sm in self.stem_mutations:
+            if sm.features:
+                slots.setdefault(("stem_mutation", 0), set()).add(serialise_feature_key(sm.features))
         total = 1
         for sk, feat_keys in slots.items():
             # Optional slots contribute (k + 1) including zero/omitted option; obligatory contribute k.
@@ -1124,6 +1225,22 @@ class MorphParadigm(BaseModel):
                 for nb in new_bundles:
                     dedup[serialise_feature_key(nb)] = nb
                 bundles = list(dedup.values())
+
+        if self.stem_mutations:
+            sm_seen = {serialise_feature_key(b) for b in bundles}
+            extra_sm: list[dict[str, str]] = []
+            for sm in self.stem_mutations:
+                if not sm.features:
+                    continue
+                for b in bundles[: (max_cells if max_cells is not None else len(bundles))]:
+                    if any(k in b and b[k] != v for k, v in sm.features.items()):
+                        continue
+                    nb = {**b, **sm.features}
+                    nk = serialise_feature_key(nb)
+                    if nk not in sm_seen:
+                        sm_seen.add(nk)
+                        extra_sm.append(nb)
+            bundles.extend(extra_sm)
 
         if self.obligatory_dimensions:
             complete = [
@@ -1293,5 +1410,21 @@ class SyntaxProfile(BaseModel):
     compound_linker_condition: Literal["auto", "between_consonants", "before_consonant", "always"] = "auto"
     compound_default_class: str = ""
     compound_exocentric_features: dict[str, str] = Field(default_factory=dict)
+    evidentiality_system: Literal["none", "two_way", "three_way", "four_way", "five_way"] = "none"
+    mirativity: bool = False
+    classifier_system: Literal["none", "numeral", "possessive", "verbal", "numeral_and_possessive"] = "none"
+    countability_system: Literal["count_mass", "transnumeral"] = "count_mass"
+    clause_chaining: Literal["none", "switch_reference", "converb", "svc"] = "none"
+    specificity_marking: bool = False
+    double_definiteness: bool = False
+    construct_state: bool = False
+    honorific_system: Literal["none", "tv_binary", "keigo", "javanese"] = "none"
+    topic_focus_marking: Literal["none", "topic_only", "focus_only", "topic_and_focus", "cleft"] = "none"
+    discourse_particles: bool = False
+    weather_strategy: Literal["expletive", "avalent", "argument", "argument_predicate", "ambient"] = "expletive"
+    predicative_possession: Literal["have", "locative", "with", "topic", "genitive_topic"] = "have"
+    existential_strategy: Literal["copula", "dedicated_verb", "freeze_split"] = "copula"
+    suppletive_neg_existential: bool = False
+    motion_typology: Literal["satellite_framed", "verb_framed", "equipollently_framed"] = "satellite_framed"
     obligatory_categories: list[str] = Field(default_factory=list)
     analytic_markers: dict[str, str] = Field(default_factory=dict)

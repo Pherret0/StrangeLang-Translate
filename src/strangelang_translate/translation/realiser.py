@@ -316,11 +316,36 @@ class EnglishRealiser:
             is_question=(is_question and not (is_wh and subj_is_wh)),
         )
 
+        is_exist = c_root.features.get("Exist") in {"Pos", "Neg"} or (
+            c_root.concept_id == "be|VERB"
+            and subj is None
+            and any(c.dep_rel == "attr" for c in children)
+        )
         words: list[str] = []
         for mk in marks:
             words.append(mk.concept_id.split("|", 1)[0].replace("_", " "))
 
-        if is_question and not (is_wh and subj_is_wh) and subj_words and verb_words:
+        # Evidentiality & Mirativity English cue adverbs (N2-1)
+        if is_main:
+            ev_map = {
+                "Rep": "reportedly",
+                "Inf": "apparently",
+                "Ind": "apparently",
+                "Assum": "presumably",
+                "NonVis": "evidently",
+            }
+            ev_val = c_root.features.get("Evident", "")
+            ev_adv = ev_map.get(ev_val)
+            existing_advs = {a.concept_id.split("|", 1)[0].lower() for a in advs}
+            if ev_adv and ev_adv not in existing_advs:
+                words.append(ev_adv)
+            if c_root.features.get("Mirative") == "Yes" and "surprisingly" not in existing_advs:
+                words.append("surprisingly")
+
+        if is_exist and not subj_words:
+            words.append("there")
+            words.extend(verb_words)
+        elif is_question and not (is_wh and subj_is_wh) and subj_words and verb_words:
             words.append(verb_words[0])
             words.extend(subj_words)
             words.extend(verb_words[1:])
@@ -569,7 +594,7 @@ class EnglishRealiser:
         aspect = verb.features.get("Aspect", "")
         mood = verb.features.get("Mood", "")
         voice = verb.features.get("Voice", "")
-        neg = verb.features.get("Polarity") == "Neg"
+        neg = verb.features.get("Polarity") == "Neg" or verb.features.get("Exist") == "Neg"
 
         person = verb.features.get("Person") or (subj.features.get("Person") if subj else "3")
         number = verb.features.get("Number") or (subj.features.get("Number") if subj else "Sing")

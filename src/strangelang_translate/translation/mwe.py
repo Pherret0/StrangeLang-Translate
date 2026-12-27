@@ -135,6 +135,26 @@ _REFLEXIVE_PRON_FEATURES: dict[str, dict[str, str]] = {
 
 _REFLEXIVE_PRONS: frozenset[str] = frozenset(_REFLEXIVE_PRON_FEATURES.keys())
 
+_WEATHER_VERBS: frozenset[str] = frozenset({
+    "rain", "snow", "hail", "drizzle", "sleet", "thunder", "storm", "freeze",
+})
+_WEATHER_ADJS: frozenset[str] = frozenset({
+    "cold", "hot", "warm", "sunny", "cloudy", "windy", "foggy", "rainy", "snowy",
+})
+_EVIDENTIAL_CUES: dict[str, str] = {
+    "reportedly": "Rep",
+    "allegedly": "Rep",
+    "supposedly": "Rep",
+    "apparently": "Inf",
+    "evidently": "Inf",
+    "clearly": "Inf",
+    "seemingly": "Inf",
+    "presumably": "Assum",
+    "audibly": "NonVis",
+}
+_MIRATIVE_CUES: frozenset[str] = frozenset({"surprisingly", "unexpectedly"})
+_HONORIFIC_CUES: frozenset[str] = frozenset({"please", "kindly", "sir", "madam", "majesty"})
+
 PERSON_TITLES: set[str] = {
     "captain",
     "sir",
@@ -988,8 +1008,56 @@ class MWENormaliser:
                 )
             )
 
-        # Clause-level mood, question_type, imperative & prohibitive detection (C1-5, E1-6)
+        # Clause-level mood, question_type, imperative, prohibitive, dummy & coref detection (C1-5, E1-6, N2-4, N2-8)
         root_ir = next((tk for tk in ir_tokens if tk.token_id == root_id), None)
+        if root_ir is not None:
+            r_lem = root_ir.concept_id.split("|", 1)[0].lower()
+            is_weather_pred = r_lem in _WEATHER_VERBS or (
+                r_lem == "be"
+                and any(
+                    tk.head_id == root_id
+                    and tk.dep_rel in {"acomp", "attr"}
+                    and tk.concept_id.split("|", 1)[0].lower() in _WEATHER_ADJS
+                    for tk in ir_tokens
+                )
+            )
+            has_attr_or_nsubj_after = any(
+                tk.head_id == root_id
+                and tk.dep_rel in {"attr", "nsubj"}
+                and tk.concept_id != "there|ADV"
+                and tk.token_id > root_id
+                for tk in ir_tokens
+            )
+            for tk in ir_tokens:
+                lem_low = tk.concept_id.split("|", 1)[0].lower()
+                if is_weather_pred and tk.dep_rel == "nsubj" and tk.concept_id == "it|PRON":
+                    tk.features["Dummy"] = "Yes"
+                if tk.dep_rel == "expl" or (
+                    r_lem == "be"
+                    and lem_low == "there"
+                    and tk.head_id == root_id
+                    and has_attr_or_nsubj_after
+                ):
+                    tk.dep_rel = "expl"
+                    tk.features["Dummy"] = "Yes"
+                if tk.head_id == root_id and lem_low in _EVIDENTIAL_CUES:
+                    root_ir.features.setdefault("EvidentCue", _EVIDENTIAL_CUES[lem_low])
+                elif tk.head_id == root_id and lem_low in _MIRATIVE_CUES:
+                    root_ir.features.setdefault("MirativeCue", "Yes")
+                elif lem_low in _HONORIFIC_CUES:
+                    root_ir.features.setdefault("PoliteCue", "Form")
+
+        # Simple coreference grouping across clause subjects for switch-reference / SVCs (N2-4)
+        subj_groups: dict[str, str] = {}
+        grp_counter = 0
+        for tk in ir_tokens:
+            if tk.dep_rel in {"nsubj", "nsubj:pass"} and not tk.features.get("Dummy"):
+                key = tk.concept_id.lower()
+                if key not in subj_groups:
+                    grp_counter += 1
+                    subj_groups[key] = f"g{grp_counter}"
+                tk.coref_group = subj_groups[key]
+
         eff_sentence_type = parse.sentence_type
         question_type: str = "none"
         is_prohibitive = False
