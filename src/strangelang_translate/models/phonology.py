@@ -10,11 +10,13 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
+from strangelang_translate.models.extipa_voqs import validate_inventory_symbol_not_voqs
 from strangelang_translate.models.segment import (
     CANONICAL_TONES,
     CHAO_CHARS as _CHAO_CHARS,
     CHAO_TO_TONE,
     DIACRITIC_TO_TONE,
+    DOUBLE_BAR_CHAR as _DOUBLE_BAR_CHAR,
     DOWNSTEP_CHAR as _DOWNSTEP_CHAR,
     EXTENDED_DIACRITIC_TO_TONE,
     EXTENDED_TONE_TO_DIACRITIC,
@@ -24,6 +26,7 @@ from strangelang_translate.models.segment import (
     PRE_GESTURE_CHARS as _PRE_GESTURE_CHARS,
     RELEASE_MOD_CHARS as _RELEASE_MOD_CHARS,
     SEGMENTAL_MODIFIER_NAMES as _SEGMENTAL_MODIFIER_NAMES,
+    SPACING_MOD_TO_NAME as _SPACING_MOD_TO_NAME,
     STRESS_MARKS as _STRESS_MARKS,
     SUPERSCRIPT_ACCENT_CHARS as _SUPERSCRIPT_CHARS,
     SUPERSCRIPT_ACCENT_DIGITS as _SUPERSCRIPT_ACCENT_DIGITS,
@@ -155,6 +158,26 @@ _FEATURE_ALIASES: dict[str, str] = {
     "raised": "raised",
     "lowered": "lowered",
     "unreleased": "unreleased",
+    "dentolabial": "dentolabial",
+    "alveolar_ext": "alveolar_ext",
+    "fortis": "fortis",
+    "lenis": "lenis",
+    "denasal": "denasal",
+    "nasal_escape": "nasal_escape",
+    "velopharyngeal_friction": "velopharyngeal_friction",
+    "labial_spreading": "labial_spreading",
+    "whistled": "whistled",
+    "derhoticised": "derhoticised",
+    "lateral_offset_left": "lateral_offset_left",
+    "lateral_offset_right": "lateral_offset_right",
+    "pre_voiced": "pre_voiced",
+    "unaspirated": "unaspirated",
+    "ingressive": "ingressive",
+    "egressive": "egressive",
+    "partial_voicing_init": "partial_voicing_init",
+    "partial_voicing_final": "partial_voicing_final",
+    "partial_devoicing_init": "partial_devoicing_init",
+    "partial_devoicing_final": "partial_devoicing_final",
     "apical": "apical",
     "laminal": "laminal",
     "ejective": "ejective",
@@ -276,6 +299,51 @@ _DEFAULT_IPA_TO_ORTHO: dict[str, str] = {
     "ɡ͡b": "gb",
     "ŋ͡m": "nm",
     "ɧ": "sj",
+    # ExtIPA & Para-IPA romanisation fallbacks (N3-1, N3-2)
+    "č": "ch",
+    "š": "sh",
+    "ž": "zh",
+    "ł": "lh",
+    "ƛ": "tl",
+    "ȶ": "ty",
+    "ȡ": "dy",
+    "ȵ": "ny",
+    "ȴ": "ly",
+    "ɿ": "i",
+    "ʅ": "i",
+    "ʮ": "u",
+    "ʯ": "u",
+    "ɷ": "u",
+    "ɩ": "i",
+    "ƞ": "n",
+    "ƥ": "p",
+    "ƭ": "t",
+    "ƈ": "c",
+    "ƙ": "k",
+    "ʠ": "q",
+    "ɼ": "r",
+    "ꞎ": "lh",
+    "𝼆": "lh",
+    "𝼄": "lh",
+    "𝼅": "l",
+    "𝼈": "l",
+    "ʪ": "ls",
+    "ʫ": "lz",
+    "ʩ": "fn",
+    "𝼀": "fn",
+    "𝼃": "k",
+    "𝼁": "g",
+    "𝼇": "ng",
+    "ꞯ": "q",
+    "𝼂": "g",
+    "ʬ": "p",
+    "ʭ": "t",
+    "¡": "q",
+    "𝼋": "q",
+    "𝼌": "q",
+    "𝼍": "c",
+    "𝼎": "c",
+    "𝼏": "x",
 }
 
 _DEFAULT_ORTHO_TO_IPA: list[tuple[str, str]] = [
@@ -410,6 +478,12 @@ class ProsodyConfig(BaseModel):
     ipa_accent_style: IPAAccentStyle = "superscript"
     orthography_marking: ProsodyOrthographyMarking = "auto"
     orthography_markers: dict[str, str] = Field(default_factory=dict)
+    # Tier 3 sentence-level intonation / ToBI reference-grammar metadata (N3-3)
+    intonation_profile: Literal["none", "declar_fall_q_rise", "plateau_q", "tobi_custom"] = "none"
+    tobi_declarative: str = ""
+    tobi_polar_question: str = ""
+    tobi_wh_question: str = ""
+    ipa_phrase_boundaries: bool = False
 
     @field_validator("tones", mode="before")
     @classmethod
@@ -453,6 +527,11 @@ class ProsodyConfig(BaseModel):
             self.ipa_accent_style,
             self.orthography_marking,
             tuple(sorted(self.orthography_markers.items())),
+            self.intonation_profile,
+            self.tobi_declarative,
+            self.tobi_polar_question,
+            self.tobi_wh_question,
+            self.ipa_phrase_boundaries,
         )
 
 
@@ -1017,6 +1096,7 @@ class IPASegmenter:
         def _is_trailing(ch: str) -> bool:
             return (
                 ch in _MODIFIER_CHARS
+                or ch in _SPACING_MOD_TO_NAME
                 or ch in _CHAO_CHARS
                 or ch == _DOWNSTEP_CHAR
                 or ch == _UPSTEP_CHAR
@@ -1035,7 +1115,7 @@ class IPASegmenter:
             if ch in _SUPERSCRIPT_CHARS:
                 i += 1
                 continue
-            if ch in {".", " ", "|", _GLOBAL_RISE_CHAR, _GLOBAL_FALL_CHAR}:
+            if ch in {".", " ", "|", _DOUBLE_BAR_CHAR, _GLOBAL_RISE_CHAR, _GLOBAL_FALL_CHAR}:
                 i += 1
                 continue
 
@@ -1309,6 +1389,26 @@ class FeatureEngine:
             "mid_centralised",
             "more_rounded",
             "less_rounded",
+            "dentolabial",
+            "alveolar_ext",
+            "fortis",
+            "lenis",
+            "denasal",
+            "nasal_escape",
+            "velopharyngeal_friction",
+            "labial_spreading",
+            "whistled",
+            "derhoticised",
+            "lateral_offset_left",
+            "lateral_offset_right",
+            "pre_voiced",
+            "unaspirated",
+            "ingressive",
+            "egressive",
+            "partial_voicing_init",
+            "partial_voicing_final",
+            "partial_devoicing_init",
+            "partial_devoicing_final",
         )
         for mod_key in _direct_mods:
             if mod_key in norm_muts:
@@ -1642,7 +1742,14 @@ class PhonologyConfig(BaseModel):
     @classmethod
     def _normalise_inv_phones(cls, value: Any) -> Any:
         if isinstance(value, list):
-            return [parse_segment(p).canonical_str(include_prosody=True) if isinstance(p, str) and p else p for p in value]
+            out: list[Any] = []
+            for p in value:
+                if isinstance(p, str) and p:
+                    validate_inventory_symbol_not_voqs(p)
+                    out.append(parse_segment(p).canonical_str(include_prosody=True))
+                else:
+                    out.append(p)
+            return out
         return value
 
     @field_validator("orthography_rules", mode="after")

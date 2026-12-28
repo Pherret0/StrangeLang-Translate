@@ -342,15 +342,31 @@ class EnglishRealiser:
             if c_root.features.get("Mirative") == "Yes" and "surprisingly" not in existing_advs:
                 words.append("surprisingly")
 
+        # Associated Motion English realisation (N3-3)
+        am_val = c_root.features.get("AssocMot", "")
+        is_past = c_root.features.get("Tense") in {"Past", "RemPast"}
+        am_pre: list[str] = []
+        am_post: list[str] = []
+        if am_val in {"And", "Prior"}:
+            am_pre = ["went", "and"] if is_past else ["go", "and"]
+        elif am_val == "Ven":
+            am_pre = ["came", "and"] if is_past else ["come", "and"]
+        elif am_val == "Conc":
+            am_post = ["while", "going"]
+        elif am_val == "Subseq":
+            am_post = ["and", "go"]
+
         if is_exist and not subj_words:
             words.append("there")
             words.extend(verb_words)
         elif is_question and not (is_wh and subj_is_wh) and subj_words and verb_words:
             words.append(verb_words[0])
             words.extend(subj_words)
+            words.extend(am_pre)
             words.extend(verb_words[1:])
         else:
             words.extend(subj_words)
+            words.extend(am_pre)
             words.extend(verb_words)
 
         if obj is not None:
@@ -406,6 +422,8 @@ class EnglishRealiser:
 
         for adv in advs:
             words.extend(self._realise_degree_mod(ir, adv, source_state=source_state))
+        if am_post:
+            words.extend(am_post)
 
         if is_main and not advs:
             r_tense = c_root.features.get("Tense")
@@ -546,11 +564,14 @@ class EnglishRealiser:
                 nom_poss_words.extend(["of"] + self._realise_np(ir, p, is_subject=False, source_state=source_state))
 
         det_words = [d.concept_id.split("|")[0].replace("_", " ") for d in dets if d.concept_id not in {"the|DET", "a|DET"}]
+        spatial_dx = tok.features.get("Deixis", "")
 
         if pron_poss_words:
             np_core = pron_poss_words + np_core
         elif det_words:
             np_core = det_words + np_core
+        elif spatial_dx in {"Uphill", "Downhill", "Upriver", "Downriver"}:
+            np_core = ["that", spatial_dx.lower()] + np_core
         elif tok.pos == "NOUN":
             def_val = tok.features.get("Definiteness")
             if def_val == "Def":

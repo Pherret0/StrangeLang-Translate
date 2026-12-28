@@ -16,6 +16,7 @@ from strangelang_translate.models.morphosyntax import (
     resolve_irregular_form,
     resolve_noun_classifier,
     resolve_poss_type,
+    resolve_posture_verb,
 )
 from strangelang_translate.models.phonology import IPASegmenter, get_feature_engine
 from strangelang_translate.models.state import LanguageState
@@ -115,6 +116,17 @@ _APPLICATIVE_BY_ROLE: dict[str, str] = {
 }
 _HIGH_POLITE_TIERS: frozenset[str] = frozenset({"Form", "Polite", "Humble", "Exalted", "Krama"})
 _LOW_POLITE_TIERS: frozenset[str] = frozenset({"Infm", "Plain", "Ngoko"})
+_SPEECH_THOUGHT_VERBS: frozenset[str] = frozenset({
+    "say", "tell", "think", "believe", "know", "hear", "ask", "claim", "fear", "report",
+})
+_SPATIAL_DEIXIS_CUES: dict[str, str] = {
+    "uphill": "Uphill",
+    "downhill": "Downhill",
+    "upriver": "Upriver",
+    "downriver": "Downriver",
+    "upstream": "Upriver",
+    "downstream": "Downriver",
+}
 
 
 def _coerce_evidential_for_system(raw_ev: str, system: str) -> str:
@@ -425,6 +437,8 @@ class ConlangGenerator:
                 "active_oov_warnings": [],
                 "token_prefix_lens": {},
                 "on_token_rendered": None,
+                "active_speaker_gender": None,
+                "active_kin_avoidance": False,
             }
             self._tls.ctx = ctx
         return ctx
@@ -562,6 +576,8 @@ class ConlangGenerator:
             self._active_oov_warnings = []
             self._token_prefix_lens = {}
             self._ctx()["on_token_rendered"] = None
+            self._ctx()["active_speaker_gender"] = None
+            self._ctx()["active_kin_avoidance"] = False
 
     def _realize_ir(
         self,
@@ -580,11 +596,40 @@ class ConlangGenerator:
             return TranslationOutput(text="", ipa="", ir=ir)
         visited_ids.add(root.token_id)
 
+        # Tier 3 Associated Motion promotion: "go/come (and/to) V" -> V + AssocMot (N3-3)
+        am_promoted_feat: str | None = None
+        orig_motion_root: TokenIR | None = None
+        if target.syntax.associated_motion != "none" and root.concept_id in {"go|VERB", "come|VERB"}:
+            am_child = next(
+                (t for t in ir.children_of(root.token_id) if t.dep_rel in {"xcomp", "conj"} and t.pos == "VERB"),
+                None,
+            )
+            if am_child is not None:
+                orig_motion_root = root
+                for lk in ir.children_of(am_child.token_id):
+                    if lk.dep_rel == "mark" and lk.concept_id == "to|PART":
+                        visited_ids.add(lk.token_id)
+                for lk in ir.children_of(orig_motion_root.token_id):
+                    if lk.dep_rel == "cc" and lk.concept_id == "and|CCONJ":
+                        visited_ids.add(lk.token_id)
+                am_promoted_feat = (
+                    ("Prior" if target.syntax.associated_motion == "five_way" else "And")
+                    if orig_motion_root.concept_id == "go|VERB"
+                    else "Ven"
+                )
+                root = am_child
+                visited_ids.add(root.token_id)
+
         # Resolve subject agreement features for root verb
         subj = next(
             (t for t in ir.tokens if t.head_id == root.token_id and t.dep_rel in {"nsubj", "nsubj:pass"}),
             None,
         )
+        if subj is None and orig_motion_root is not None:
+            subj = next(
+                (t for t in ir.tokens if t.head_id == orig_motion_root.token_id and t.dep_rel in {"nsubj", "nsubj:pass"}),
+                None,
+            )
         obj = next(
             (t for t in ir.tokens if t.head_id == root.token_id and t.dep_rel == "obj"),
             None,
@@ -592,6 +637,11 @@ class ConlangGenerator:
         is_transitive = obj is not None
 
         verb_features = dict(root.features)
+        if orig_motion_root is not None and am_promoted_feat is not None:
+            for fk in ("Tense", "Person", "Number", "Polarity", "Mood"):
+                if fk not in verb_features and fk in orig_motion_root.features:
+                    verb_features[fk] = orig_motion_root.features[fk]
+            verb_features.setdefault("AssocMot", am_promoted_feat)
         # Consume weather/expletive dummy subjects & 'there' (N2-8, N2-9)
         expl_tokens = [t for t in ir.tokens if t.dep_rel == "expl"]
         for ex_t in expl_tokens:
@@ -790,6 +840,18 @@ class ConlangGenerator:
 
         _extract_clause_pragmatics(root, verb_features, is_main_cl=True)
         active_polite = verb_features.get("Polite")
+        # Tier 3 Speaker Genderlect & Kin-Avoidance context (N3-3)
+        active_speaker_gender = verb_features.get("SpeakerGender")
+        if active_speaker_gender in {"Male", "Female"}:
+            self._ctx()["active_speaker_gender"] = active_speaker_gender
+        if verb_features.get("Register") == "Avoidance":
+            self._ctx()["active_kin_avoidance"] = True
+
+        # Tier 3 Associated Motion (N3-3): coerce 5-way values down under andative_venitive
+        if target.syntax.associated_motion != "none":
+            am_cur = verb_features.get("AssocMot")
+            if am_cur and target.syntax.associated_motion == "andative_venitive" and am_cur in {"Prior", "Conc", "Subseq"}:
+                verb_features["AssocMot"] = "And"
 
         subj_lex = self._resolve_lexeme(subj, dict(subj.features), target) if subj is not None else None
         if subj is not None:
@@ -1764,6 +1826,17 @@ class ConlangGenerator:
                 for d_tok in explicit_dets:
                     visited_ids.add(d_tok.token_id)
                     d_feats = {**np_agree_feats, "Case": role_case, "Number": tok_feats["Number"]}
+                    # Tier 3 Spatial Deixis demonstrative marker override (N3-3)
+                    dx_val = d_tok.features.get("Deixis")
+                    if (
+                        dx_val
+                        and target.syntax.spatial_deixis_system != "none"
+                        and f"Deixis={dx_val}" in target.syntax.analytic_markers
+                    ):
+                        dx_ref = target.syntax.analytic_markers[f"Deixis={dx_val}"]
+                        dx_lex = target.find_lexeme_by_id_or_concept(dx_ref)
+                        if dx_lex is not None:
+                            d_tok = d_tok.model_copy(update={"forced_lexeme_id": dx_lex.lexeme_id})
                     det_items.append(
                         self._render_token(
                             d_tok,
@@ -1900,6 +1973,32 @@ class ConlangGenerator:
                         ),
                     )
                     core_np = core_np + [sp_item] if target.syntax.det_noun_order == "noun_det" else [sp_item] + core_np
+
+            # Analytic Obviative marker when Obviation is active without synthetic noun affix (N3-3)
+            obv_val = tok_feats.get("Obviative")
+            if (
+                obv_val == "Obv"
+                and target.syntax.obviation
+                and not self._paradigm_has_feature(target, "NOUN", "Obviative", "Obv")
+            ):
+                obv_ref = target.syntax.analytic_markers.get("Obviative=Obv")
+                obv_lex = target.find_lexeme_by_id_or_concept(obv_ref) if obv_ref else None
+                if obv_lex is not None:
+                    obv_surf = render_lexeme_surface(target, obv_lex, {}, obv_lex.ipa)
+                    obv_item = (
+                        obv_surf,
+                        "".join(obv_lex.ipa),
+                        RenderedTokenEvent(
+                            surface=obv_surf,
+                            ipa="".join(obv_lex.ipa),
+                            concept_id="Obviative=Obv",
+                            pos=obv_lex.pos,
+                            root_label="OBV",
+                            feature_tags=[],
+                            is_analytic_marker=True,
+                        ),
+                    )
+                    core_np = core_np + [obv_item] if target.syntax.det_noun_order == "noun_det" else [obv_item] + core_np
 
             if inline_poss_items:
                 if target.syntax.genitive_order == "possessor_possessed":
@@ -2291,6 +2390,7 @@ class ConlangGenerator:
             is_main: bool = False,
             rel_head: TokenIR | None = None,
             matrix_subj: TokenIR | None = None,
+            matrix_verb: TokenIR | None = None,
             main_parts: tuple[
                 list[tuple[str, str, RenderedTokenEvent]],
                 list[tuple[str, str, RenderedTokenEvent]],
@@ -2382,6 +2482,74 @@ class ConlangGenerator:
                 c_subj_case, c_obj_case = subj_case, obj_case
                 c_subj_phrase, c_obj_phrase = main_parts[0], main_parts[1]
             else:
+                # Tier 3 Logophoric Pronouns & Long-Distance Reflexives inside ccomp/xcomp (N3-3)
+                if (
+                    target.syntax.logophoric_pronouns
+                    and c_root.dep_rel == "ccomp"
+                    and matrix_verb is not None
+                    and matrix_verb.concept_id.split("|", 1)[0].lower() in _SPEECH_THOUGHT_VERBS
+                    and c_subj is not None
+                    and c_subj.pos == "PRON"
+                    and c_subj.features.get("Person") == "3"
+                ):
+                    if c_subj.features.get("Logophoric") == "Yes" or (
+                        c_subj.features.get("Logophoric") != "No" and _subjects_corefer(matrix_subj, c_subj)
+                    ):
+                        c_subj = c_subj.model_copy(
+                            update={"features": {**c_subj.features, "Logophoric": "Yes"}}
+                        )
+                        log_ref = target.syntax.analytic_markers.get("Logophoric=Yes")
+                        log_lex = target.find_lexeme_by_id_or_concept(log_ref) if log_ref else None
+                        if log_lex is not None:
+                            c_subj = c_subj.model_copy(update={"forced_lexeme_id": log_lex.lexeme_id})
+
+                if (
+                    target.syntax.long_distance_reflexive
+                    and c_root.dep_rel in {"ccomp", "xcomp"}
+                    and c_obj is not None
+                    and c_obj.pos == "PRON"
+                    and (
+                        c_obj.features.get("LongDistRefl") == "Yes"
+                        or (
+                            matrix_subj is not None
+                            and (
+                                _subjects_corefer(matrix_subj, c_obj)
+                                or (_is_reflexive_token(c_obj) and not _subjects_corefer(c_subj, matrix_subj))
+                            )
+                        )
+                    )
+                ):
+                    ldr_ref = target.syntax.analytic_markers.get("Reflex=LongDist")
+                    ldr_lex = target.find_lexeme_by_id_or_concept(ldr_ref) if ldr_ref else None
+                    if ldr_lex is not None:
+                        c_obj = c_obj.model_copy(
+                            update={"forced_lexeme_id": ldr_lex.lexeme_id, "features": {**c_obj.features, "Reflex": "LongDist"}}
+                        )
+
+                # Tier 3 Obviation (Algonquian Prox/Obv) when 2+ 3rd-person arguments co-occur (N3-3)
+                if target.syntax.obviation:
+                    c_subj_is_3 = c_subj is not None and (
+                        c_subj.pos in {"NOUN", "PROPN"} or c_subj.features.get("Person") == "3"
+                    )
+                    c_obj_is_3 = c_obj is not None and (
+                        c_obj.pos in {"NOUN", "PROPN"} or c_obj.features.get("Person") == "3"
+                    )
+                    if c_subj_is_3 and c_obj_is_3 and c_subj is not None and c_obj is not None:
+                        c_subj = c_subj.model_copy(update={"features": {**c_subj.features, "Obviative": "Prox"}})
+                        c_obj = c_obj.model_copy(update={"features": {**c_obj.features, "Obviative": "Obv"}})
+
+                # Tier 3 Radical Topic-Drop on non-contrastive object pronouns in embedded clauses (N3-3)
+                if (
+                    target.syntax.radical_topic_drop
+                    and c_obj is not None
+                    and c_obj.pos == "PRON"
+                    and c_obj.features.get("Focus") != "Contrastive"
+                    and not _is_reflexive_token(c_obj)
+                    and not _is_reciprocal_token(c_obj)
+                ):
+                    visited_ids.add(c_obj.token_id)
+                    c_obj = None
+
                 c_obj_lex = (
                     self._resolve_lexeme(c_obj, dict(c_obj.features), target) if c_obj is not None else None
                 )
@@ -2452,7 +2620,19 @@ class ConlangGenerator:
             ccomp_items: list[tuple[str, str, RenderedTokenEvent]] = []
             for cc_cl in c_ccomps:
                 if cc_cl.token_id not in visited_ids:
-                    ccomp_items.extend(realize_clause(cc_cl, is_main=False))
+                    if target.phonology.prosody.ipa_phrase_boundaries and ccomp_items:
+                        ccomp_items.append(
+                            ("", "|", RenderedTokenEvent(surface="", ipa="|", concept_id="PROSODY|MINOR", pos="PUNCT", root_label="|", is_analytic_marker=True))
+                        )
+                    eff_mat_s = subj if is_main else (c_subj or matrix_subj)
+                    ccomp_items.extend(
+                        realize_clause(
+                            cc_cl,
+                            is_main=False,
+                            matrix_subj=eff_mat_s,
+                            matrix_verb=c_root,
+                        )
+                    )
 
             # Complements (with Degree/Stassen support on ADJ acomp)
             c_subj_agree: dict[str, str] = {}
@@ -2607,7 +2787,13 @@ class ConlangGenerator:
                 if avcl.token_id not in visited_ids:
                     advcl_items.extend(realize_clause(avcl, is_main=False, matrix_subj=eff_mat_subj))
             if advcl_items:
-                if target.syntax.clause_chaining == "converb" and order_s == "SOV":
+                if target.phonology.prosody.ipa_phrase_boundaries:
+                    b_ev = ("", "|", RenderedTokenEvent(surface="", ipa="|", concept_id="PROSODY|MINOR", pos="PUNCT", root_label="|", is_analytic_marker=True))
+                    if target.syntax.clause_chaining == "converb" and order_s == "SOV":
+                        local_items = advcl_items + [b_ev] + local_items
+                    else:
+                        local_items = local_items + [b_ev] + advcl_items
+                elif target.syntax.clause_chaining == "converb" and order_s == "SOV":
                     local_items = advcl_items + local_items
                 else:
                     local_items.extend(advcl_items)
@@ -2726,6 +2912,30 @@ class ConlangGenerator:
                         )
                         local_items = [p_item] + [it for it in local_items if it[2].root_label != "NEG"]
 
+            # Tier 3 Speaker Genderlect sentence-final particle (N3-3)
+            if is_main and target.syntax.speaker_genderlect != "none":
+                sg_val = c_root.features.get("SpeakerGender") or self._ctx().get("active_speaker_gender")
+                if sg_val in {"Male", "Female"}:
+                    sg_ref = target.syntax.analytic_markers.get(f"SpeakerGender={sg_val}")
+                    sg_lex = target.find_lexeme_by_id_or_concept(sg_ref) if sg_ref else None
+                    if sg_lex is not None:
+                        sg_surf = render_lexeme_surface(target, sg_lex, {}, sg_lex.ipa)
+                        local_items.append(
+                            (
+                                sg_surf,
+                                "".join(sg_lex.ipa),
+                                RenderedTokenEvent(
+                                    surface=sg_surf,
+                                    ipa="".join(sg_lex.ipa),
+                                    concept_id=f"SpeakerGender={sg_val}",
+                                    pos=sg_lex.pos,
+                                    root_label=f"SG.{sg_val.upper()}",
+                                    feature_tags=[],
+                                    is_analytic_marker=True,
+                                ),
+                            )
+                        )
+
             if mark_items:
                 local_items = mark_items + local_items
 
@@ -2812,6 +3022,10 @@ class ConlangGenerator:
                         )
                 for cj_cl in c_conjs:
                     if cj_cl.token_id not in visited_ids:
+                        if target.phonology.prosody.ipa_phrase_boundaries:
+                            local_items = local_items + [
+                                ("", "|", RenderedTokenEvent(surface="", ipa="|", concept_id="PROSODY|MINOR", pos="PUNCT", root_label="|", is_analytic_marker=True))
+                            ]
                         if cc_cl_items and target.syntax.clause_chaining != "svc":
                             local_items = local_items + cc_cl_items
                         cc_cl_items = []
@@ -2853,6 +3067,18 @@ class ConlangGenerator:
             visited_ids.add(subj.token_id)
             visited_ids.add(obj.token_id)
         else:
+            # Tier 3 Obviation (Algonquian Prox/Obv) in main clause (N3-3)
+            if target.syntax.obviation:
+                m_subj_3 = subj is not None and (
+                    subj.pos in {"NOUN", "PROPN"} or subj.features.get("Person") == "3"
+                )
+                m_obj_3 = obj is not None and (
+                    obj.pos in {"NOUN", "PROPN"} or obj.features.get("Person") == "3"
+                )
+                if m_subj_3 and m_obj_3 and subj is not None and obj is not None:
+                    subj = subj.model_copy(update={"features": {**subj.features, "Obviative": "Prox"}})
+                    obj = obj.model_copy(update={"features": {**obj.features, "Obviative": "Obv"}})
+
             if weather_synth_subj is not None:
                 subj_phrase = [weather_synth_subj]
             elif subj is not None:
@@ -2897,7 +3123,16 @@ class ConlangGenerator:
             if absorbed_voice_ids:
                 visited_ids.update(absorbed_voice_ids)
 
-            if obj is not None and (obj.token_id in absorbed_voice_ids or incorporated_obj is not None):
+            # Tier 3 Radical Topic-Drop on non-contrastive object pronouns (N3-3)
+            drop_obj_pro = (
+                target.syntax.radical_topic_drop
+                and obj is not None
+                and obj.pos == "PRON"
+                and obj.features.get("Focus") != "Contrastive"
+                and not _is_reflexive_token(obj)
+                and not _is_reciprocal_token(obj)
+            )
+            if obj is not None and (obj.token_id in absorbed_voice_ids or incorporated_obj is not None or drop_obj_pro):
                 visited_ids.add(obj.token_id)
                 obj_phrase = []
             elif obj is not None:
@@ -3001,6 +3236,26 @@ class ConlangGenerator:
                     cop_lex = target.find_lexeme_by_id_or_concept(cop_ref)
                     if cop_lex is not None:
                         eff_root = root.model_copy(update={"forced_lexeme_id": cop_lex.lexeme_id})
+
+            # Tier 3 Posture-Verb BLC Types II/III (Ameka & Levinson — N3-3)
+            if eff_root is root and root.concept_id == "be|VERB" and target.syntax.posture_blc != "none":
+                has_loc_blc = any(
+                    t.head_id == root.token_id
+                    and t.dep_rel == "obl"
+                    and (t.semantic_role == "Location" or t.features.get("Prep") in {"in", "on", "at", "under", "near", "beside"})
+                    for t in ir.tokens
+                )
+                if has_loc_blc:
+                    fig_tok = subj or next((t for t in ir.children_of(root.token_id) if t.dep_rel == "attr"), None)
+                    fig_lem = fig_tok.concept_id.split("|", 1)[0].lower() if fig_tok is not None else ""
+                    posture_v = resolve_posture_verb(fig_lem, target.syntax.posture_blc)
+                    p_ref = target.syntax.analytic_markers.get(f"Posture={posture_v.capitalize()}")
+                    p_lex = target.find_lexeme_by_id_or_concept(p_ref) if p_ref else None
+                    if p_lex is None:
+                        p_hits = target.find_lexemes_by_concept(f"{posture_v}|VERB", pos="VERB")
+                        p_lex = p_hits[0] if p_hits else None
+                    if p_lex is not None:
+                        eff_root = root.model_copy(update={"forced_lexeme_id": p_lex.lexeme_id})
 
             verb_phrase = self._render_verb_cluster(
                 eff_root,
@@ -3112,6 +3367,12 @@ class ConlangGenerator:
             for w in self._active_pron_resolver.warnings:
                 if w not in warnings_out:
                     warnings_out.append(w)
+
+        if target.phonology.prosody.ipa_phrase_boundaries and ipas:
+            if target.phonology.prosody.intonation_profile == "declar_fall_q_rise" and ir.punctuation == "?":
+                ipas = [*ipas, "↗", "‖"]
+            else:
+                ipas = [*ipas, "‖"]
 
         return TranslationOutput(
             status="complete",
@@ -3335,7 +3596,7 @@ class ConlangGenerator:
         # Analytic TAMV + Tier 2 markers when not covered synthetically (C1-5, N2-1, N2-4, N2-6)
         if cluster:
             extra_particles: list[tuple[str, str, RenderedTokenEvent]] = []
-            for dim_key in ("Voice", "Aspect", "Mood", "Evident", "Mirative", "Polite", "SwitchRef"):
+            for dim_key in ("Voice", "Aspect", "Mood", "Evident", "Mirative", "Polite", "SwitchRef", "AssocMot"):
                 dim_val = verb_features.get(dim_key)
                 if not dim_val or (dim_key == "Mood" and dim_val == "Ind"):
                     continue
@@ -3504,23 +3765,27 @@ class ConlangGenerator:
 
         if tok.pos == "PRON":
             cands = target.find_lexemes_by_concept(tok.concept_id, pos="PRON")
-            if not cands and (tok.concept_id == "self|PRON" or features.get("Reflex") == "Yes"):
+            if not cands and (tok.concept_id == "self|PRON" or features.get("Reflex") in {"Yes", "LongDist"}):
                 cands = target.find_lexemes_by_concept("self|PRON", pos="PRON")
                 if not cands:
                     cands = [
                         l for l in target.lexicon.values()
-                        if l.pos == "PRON" and l.inherent_features.get("Reflex") == "Yes"
+                        if l.pos == "PRON" and l.inherent_features.get("Reflex") in {"Yes", "LongDist"}
                     ]
             if cands:
+                sp_gen = self._ctx().get("active_speaker_gender")
+                scored_feats = dict(features)
+                if sp_gen in {"Male", "Female"} and "SpeakerGender" not in scored_feats:
+                    scored_feats["SpeakerGender"] = sp_gen
                 best = sorted(
                     cands,
                     key=lambda l: sum(
-                        1 for k, v in l.inherent_features.items() if features.get(k) == v
+                        1 for k, v in l.inherent_features.items() if scored_feats.get(k) == v
                     )
                     - sum(
                         2
                         for k, v in l.inherent_features.items()
-                        if k in features and features[k] != v
+                        if k in scored_feats and scored_feats[k] != v
                     ),
                     reverse=True,
                 )
@@ -3531,6 +3796,15 @@ class ConlangGenerator:
             cands = target.find_lexemes_by_concept(tok.concept_id)
         if not cands:
             return None
+        # Tier 3 Kin-Avoidance Register (Dyalŋuy) lexical doublet selection (N3-3)
+        if self._ctx().get("active_kin_avoidance") and len(cands) > 1:
+            avoid_c = [l for l in cands if l.inherent_features.get("Register") == "Avoidance"]
+            if avoid_c:
+                cands = avoid_c
+        elif len(cands) > 1:
+            non_avoid = [l for l in cands if l.inherent_features.get("Register") != "Avoidance"]
+            if non_avoid:
+                cands = non_avoid
         polite_req = features.get("Polite")
         if polite_req and len(cands) > 1:
             exact_p = [l for l in cands if l.inherent_features.get("Polite") == polite_req]

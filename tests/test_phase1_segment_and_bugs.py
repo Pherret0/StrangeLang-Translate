@@ -42,7 +42,8 @@ def test_canonical_ipa_table_and_feature_geometry() -> None:
         / "ipa_features.json"
     )
     segs = json.loads(path.read_text(encoding="utf-8"))["segments"]
-    assert len(segs) == 127
+    # 127 canonical IPA 2020 segments + 44 Phase 4 Tier 3 ExtIPA (17) & Para-IPA (27) segments
+    assert len(segs) == 171
     assert "g" not in segs and "ɡ" in segs
     assert "g͡b" not in segs and "ɡ͡b" in segs
     assert segs["ʁ"]["rhotic"] is False

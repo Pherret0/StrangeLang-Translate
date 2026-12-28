@@ -232,8 +232,51 @@ class AsymmetryDetector:
                             )
                         )
 
-            # 2. English 'we' -> Inclusive vs Exclusive asymmetry
-            if tok.concept_id == "we|PRON" and len(pron_1pl_clusivity) > 1 and "Clusivity" not in tok.features:
+            # 2. English 'we' -> Minimal-Augmented (N3-3) or Inclusive vs Exclusive asymmetry
+            if (
+                tok.concept_id == "we|PRON"
+                and target.syntax.minimal_augmented_pronouns
+                and "MinAug" not in tok.features
+            ):
+                pid = f"tok_{tok.token_id}:asymmetry:MinAug"
+                if pid not in tags:
+                    prompts.append(
+                        AmbiguityPrompt(
+                            prompt_id=pid,
+                            kind="information_asymmetry",
+                            token_index=tok.token_id,
+                            source_span=tok.source_span or "we",
+                            context_sentence=ir.raw_text,
+                            question=f"'{target.metadata.name}' uses a Minimal–Augmented pronoun system for '{tok.source_span or 'we'}'. Who is included?",
+                            options=[
+                                AmbiguityOption(
+                                    option_id="MinAug=Min|Clusivity=Incl",
+                                    label="1+2 Minimal (you and I)",
+                                    detail="Speaker and single addressee only.",
+                                    confidence=0.4,
+                                    feature_patch={"MinAug": "Min", "Clusivity": "Incl", "Number": "Dual"},
+                                ),
+                                AmbiguityOption(
+                                    option_id="MinAug=Aug|Clusivity=Incl",
+                                    label="1+2+3 Augmented Inclusive (you, I, and others)",
+                                    detail="Speaker, addressee(s), and at least one other.",
+                                    confidence=0.35,
+                                    feature_patch={"MinAug": "Aug", "Clusivity": "Incl", "Number": "Plur"},
+                                ),
+                                AmbiguityOption(
+                                    option_id="MinAug=Aug|Clusivity=Excl",
+                                    label="1+3 Exclusive (I and others, not you)",
+                                    detail="Speaker and others, excluding addressee.",
+                                    confidence=0.25,
+                                    feature_patch={"MinAug": "Aug", "Clusivity": "Excl", "Number": "Plur"},
+                                ),
+                            ],
+                            recommended_option_id="MinAug=Min|Clusivity=Incl",
+                            severity="silent_default",
+                            category="minimal_augmented",
+                        )
+                    )
+            elif tok.concept_id == "we|PRON" and len(pron_1pl_clusivity) > 1 and "Clusivity" not in tok.features:
                 pid = f"tok_{tok.token_id}:asymmetry:Clusivity"
                 if pid not in tags:
                     opts = [
@@ -691,6 +734,177 @@ class AsymmetryDetector:
                             recommended_option_id="Specificity=Spec",
                             severity="silent_default",
                             category="specificity",
+                        )
+                    )
+
+            # Tier 3 Spatial Deixis silent-default prompt (N3-3)
+            if (
+                target.syntax.spatial_deixis_system != "none"
+                and tok.concept_id in {"that|DET", "there|ADV"}
+                and "Deixis" not in tok.features
+            ):
+                pid = f"tok_{tok.token_id}:silent:SpatialDeixis"
+                if pid not in tags:
+                    sd_sys = target.syntax.spatial_deixis_system
+                    if sd_sys == "elevation":
+                        sd_opts = [
+                            ("Level", "Level / Same elevation", "Default unmarked elevation.", 0.6),
+                            ("Uphill", "Uphill / Above", "Referent is higher than speaker.", 0.2),
+                            ("Downhill", "Downhill / Below", "Referent is lower than speaker.", 0.2),
+                        ]
+                    elif sd_sys == "riverine":
+                        sd_opts = [
+                            ("Across", "Across river / Level", "Default across-bank reference.", 0.5),
+                            ("Upriver", "Upriver / Upstream", "Referent is upstream.", 0.25),
+                            ("Downriver", "Downriver / Downstream", "Referent is downstream.", 0.25),
+                        ]
+                    else:
+                        sd_opts = [
+                            ("Vis", "Visible", "Default visible referent.", 0.5),
+                            ("Invis", "Invisible / Out of sight", "Out-of-sight referent.", 0.2),
+                            ("Uphill", "Uphill / Above", "Higher elevation referent.", 0.15),
+                            ("Downhill", "Downhill / Below", "Lower elevation referent.", 0.15),
+                        ]
+                    prompts.append(
+                        AmbiguityPrompt(
+                            prompt_id=pid,
+                            kind="information_asymmetry",
+                            token_index=tok.token_id,
+                            source_span=tok.source_span or tok.concept_id.split("|", 1)[0],
+                            context_sentence=ir.raw_text,
+                            question=f"'{target.metadata.name}' marks spatial deixis ({sd_sys}) on '{tok.source_span or tok.concept_id}'.",
+                            options=[
+                                AmbiguityOption(
+                                    option_id=f"Deixis={val}",
+                                    label=lbl,
+                                    detail=det,
+                                    confidence=conf,
+                                    feature_patch={"Deixis": val},
+                                )
+                                for val, lbl, det, conf in sd_opts
+                            ],
+                            recommended_option_id=f"Deixis={sd_opts[0][0]}",
+                            severity="silent_default",
+                            category="spatial_deixis",
+                        )
+                    )
+
+            # Tier 3 Logophoric Pronoun silent-default prompt (N3-3)
+            if (
+                target.syntax.logophoric_pronouns
+                and tok.pos == "PRON"
+                and tok.features.get("Person") == "3"
+                and tok.dep_rel in {"nsubj", "nsubj:pass"}
+                and "Logophoric" not in tok.features
+            ):
+                head_cl = ir.by_id(tok.head_id)
+                mat_cl = ir.by_id(head_cl.head_id) if head_cl is not None and head_cl.dep_rel == "ccomp" else None
+                if mat_cl is not None and mat_cl.concept_id.split("|", 1)[0].lower() in {
+                    "say", "tell", "think", "believe", "know", "hear", "ask", "claim", "fear", "report"
+                }:
+                    pid = f"tok_{tok.token_id}:silent:Logophoric"
+                    if pid not in tags:
+                        prompts.append(
+                            AmbiguityPrompt(
+                                prompt_id=pid,
+                                kind="information_asymmetry",
+                                token_index=tok.token_id,
+                                source_span=tok.source_span or tok.concept_id.split("|", 1)[0],
+                                context_sentence=ir.raw_text,
+                                question=f"'{target.metadata.name}' distinguishes logophoric pronouns inside reported speech/thought.",
+                                options=[
+                                    AmbiguityOption(
+                                        option_id="Logophoric=Yes",
+                                        label="Co-referential with matrix speaker (LOG)",
+                                        detail="Same referent as the main-clause subject.",
+                                        confidence=0.65,
+                                        feature_patch={"Logophoric": "Yes"},
+                                    ),
+                                    AmbiguityOption(
+                                        option_id="Logophoric=No",
+                                        label="Disjoint referent (ordinary 3rd person)",
+                                        detail="A different person from the main-clause subject.",
+                                        confidence=0.35,
+                                        feature_patch={"Logophoric": "No"},
+                                    ),
+                                ],
+                                recommended_option_id="Logophoric=Yes",
+                                severity="silent_default",
+                                category="logophoricity",
+                            )
+                        )
+
+            # Tier 3 Speaker Genderlect & Kin-Avoidance Register prompts (N3-3)
+            if tok.token_id == ir.root_id and target.syntax.speaker_genderlect != "none" and "SpeakerGender" not in tok.features:
+                pid = f"tok_{tok.token_id}:silent:SpeakerGender"
+                if pid not in tags:
+                    prompts.append(
+                        AmbiguityPrompt(
+                            prompt_id=pid,
+                            kind="information_asymmetry",
+                            token_index=tok.token_id,
+                            source_span=tok.source_span or tok.concept_id.split("|", 1)[0],
+                            context_sentence=ir.raw_text,
+                            question=f"'{target.metadata.name}' marks speaker genderlect.",
+                            options=[
+                                AmbiguityOption(
+                                    option_id="SpeakerGender=Neutral",
+                                    label="Neutral / Unmarked",
+                                    detail="Default gender-neutral register.",
+                                    confidence=0.6,
+                                    feature_patch={"SpeakerGender": "Neutral"},
+                                ),
+                                AmbiguityOption(
+                                    option_id="SpeakerGender=Male",
+                                    label="Male speaker register",
+                                    detail="Applies male speaker lexical/particle variants.",
+                                    confidence=0.2,
+                                    feature_patch={"SpeakerGender": "Male"},
+                                ),
+                                AmbiguityOption(
+                                    option_id="SpeakerGender=Female",
+                                    label="Female speaker register",
+                                    detail="Applies female speaker lexical/particle variants.",
+                                    confidence=0.2,
+                                    feature_patch={"SpeakerGender": "Female"},
+                                ),
+                            ],
+                            recommended_option_id="SpeakerGender=Neutral",
+                            severity="silent_default",
+                            category="speaker_genderlect",
+                        )
+                    )
+
+            if tok.token_id == ir.root_id and target.syntax.kin_avoidance_register and "Register" not in tok.features:
+                pid = f"tok_{tok.token_id}:silent:Register"
+                if pid not in tags:
+                    prompts.append(
+                        AmbiguityPrompt(
+                            prompt_id=pid,
+                            kind="information_asymmetry",
+                            token_index=tok.token_id,
+                            source_span=tok.source_span or tok.concept_id.split("|", 1)[0],
+                            context_sentence=ir.raw_text,
+                            question=f"'{target.metadata.name}' has a kin-avoidance register (Dyalŋuy).",
+                            options=[
+                                AmbiguityOption(
+                                    option_id="Register=Everyday",
+                                    label="Everyday register (Guwal)",
+                                    detail="Default unmarked everyday vocabulary.",
+                                    confidence=0.8,
+                                    feature_patch={"Register": "Everyday"},
+                                ),
+                                AmbiguityOption(
+                                    option_id="Register=Avoidance",
+                                    label="Kin-avoidance register (Dyalŋuy)",
+                                    detail="Uses avoidance lexical doublets where attested.",
+                                    confidence=0.2,
+                                    feature_patch={"Register": "Avoidance"},
+                                ),
+                            ],
+                            recommended_option_id="Register=Everyday",
+                            severity="silent_default",
+                            category="kin_avoidance",
                         )
                     )
         return prompts

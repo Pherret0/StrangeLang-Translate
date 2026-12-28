@@ -115,6 +115,34 @@ def resolve_noun_classifier(lexeme: Lexeme | None, concept_id: str) -> str:
     return "GEN"
 
 
+_POSTURE_STAND_LEMMAS: frozenset[str] = frozenset({
+    "tree", "house", "man", "woman", "person", "mountain", "tower", "wall", "door",
+    "horse", "dog", "table", "chair", "bottle", "soldier", "king", "queen", "pillar",
+    "building", "forest",
+})
+_POSTURE_LIE_LEMMAS: frozenset[str] = frozenset({
+    "water", "river", "road", "book", "knife", "stone", "rock", "mat", "rug", "bed",
+    "snake", "fish", "bread", "cloth", "snow", "field", "lake", "sea", "sword",
+    "stick", "letter", "paper", "blanket",
+})
+_POSTURE_HANG_LEMMAS: frozenset[str] = frozenset({
+    "leaf", "coat", "picture", "clock", "bell", "cloud", "lamp", "spider", "fruit",
+    "lantern", "curtain",
+})
+
+
+def resolve_posture_verb(lemma: str, mode: str) -> str:
+    """Resolve canonical posture/positional verb for Ameka & Levinson BLC Types II/III (N3-3)."""
+    lem = lemma.split("|", 1)[0].strip().lower()
+    if mode == "type_3_positional" and lem in _POSTURE_HANG_LEMMAS:
+        return "hang"
+    if lem in _POSTURE_STAND_LEMMAS:
+        return "stand"
+    if lem in _POSTURE_LIE_LEMMAS:
+        return "lie"
+    return "sit"
+
+
 def normalise_accent_effect(val: str | None) -> str | None:
     """Normalise affix accent effect aliases (e.g. ``force_2`` -> ``2``)."""
     if val is None:
@@ -1426,5 +1454,17 @@ class SyntaxProfile(BaseModel):
     existential_strategy: Literal["copula", "dedicated_verb", "freeze_split"] = "copula"
     suppletive_neg_existential: bool = False
     motion_typology: Literal["satellite_framed", "verb_framed", "equipollently_framed"] = "satellite_framed"
+    # Phase 4 Tier 3 rare & experimental typological features (N3-3)
+    associated_motion: Literal["none", "andative_venitive", "five_way"] = "none"
+    obviation: bool = False
+    logophoric_pronouns: bool = False
+    minimal_augmented_pronouns: bool = False
+    spatial_deixis_system: Literal["none", "elevation", "riverine", "visibility_elevation"] = "none"
+    spatial_for: Literal["relative", "intrinsic", "absolute"] = "relative"
+    posture_blc: Literal["none", "type_2_three_posture", "type_3_positional"] = "none"
+    long_distance_reflexive: bool = False
+    radical_topic_drop: bool = False
+    speaker_genderlect: Literal["none", "lexical_and_particle"] = "none"
+    kin_avoidance_register: bool = False
     obligatory_categories: list[str] = Field(default_factory=list)
     analytic_markers: dict[str, str] = Field(default_factory=dict)

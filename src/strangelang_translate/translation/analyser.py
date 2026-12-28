@@ -755,6 +755,27 @@ class ConlangAnalyser:
             elif mk.startswith("SwitchRef="):
                 verb_extra_feats["SwitchRef"] = mk.split("=", 1)[1]
                 absorbed.add(i)
+            elif mk.startswith("AssocMot="):
+                verb_extra_feats["AssocMot"] = mk.split("=", 1)[1]
+                absorbed.add(i)
+            elif mk.startswith("SpeakerGender="):
+                verb_extra_feats["SpeakerGender"] = mk.split("=", 1)[1]
+                absorbed.add(i)
+            elif mk.startswith("Register="):
+                verb_extra_feats["Register"] = mk.split("=", 1)[1]
+                absorbed.add(i)
+            elif mk.startswith("Obviative="):
+                step_obv = 1 if source.syntax.det_noun_order == "det_noun" else -1
+                tn_obv = i + step_obv
+                if 0 <= tn_obv < len(raw_words):
+                    np_extra_feats.setdefault(tn_obv, {})["Obviative"] = mk.split("=", 1)[1]
+                    absorbed.add(i)
+            elif mk.startswith("Deixis="):
+                step_dx = 1 if source.syntax.det_noun_order == "det_noun" else -1
+                tn_dx = i + step_dx
+                if 0 <= tn_dx < len(raw_words):
+                    np_extra_feats.setdefault(tn_dx, {})["Deixis"] = mk.split("=", 1)[1]
+                    absorbed.add(i)
             elif mk.startswith("Discourse="):
                 verb_extra_feats["Discourse"] = mk.split("=", 1)[1]
                 absorbed.add(i)

@@ -9,7 +9,8 @@ from typing import Literal
 
 # ── Unicode Constants ──────────────────────────────────────────────────────────
 
-TIE_BARS: frozenset[str] = frozenset({"\u0361", "\u035c"})  # ͡  ͜
+TIE_BARS: frozenset[str] = frozenset({"\u0361", "\u035c", "\u0362"})  # ͡  ͜  ͢
+DOUBLE_BAR_CHAR = "\u2016"  # ‖ major prosodic phrase boundary
 STRESS_MARKS: dict[str, Literal["primary", "secondary"]] = {
     "\u02c8": "primary",    # ˈ
     "\u02cc": "secondary",  # ˌ
@@ -185,6 +186,24 @@ COMBINING_DIACRITIC_TO_MOD: dict[str, str] = {
     "\u033b": "laminal",            # square below
     "\u0303": "nasalised",          # tilde above
     "\u031a": "unreleased",         # left angle above
+    # ExtIPA 2015 + ICPLA 2024/2025 diacritics (legacy U+034B -> U+033E, U+034C -> U+10790)
+    "\u0346": "dentolabial",        # bridge above (dentolabial; combined with U+032A = bidental)
+    "\u0347": "alveolar_ext",       # equals sign below (alveolar)
+    "\u0348": "fortis",             # double vertical line below (strong articulation)
+    "\u0349": "lenis",              # left angle below (weak articulation)
+    "\u034a": "denasal",            # not tilde above
+    "\u033e": "nasal_escape",       # vertical tilde above (canonical 2025 fricative nasal escape)
+    "\u034b": "nasal_escape",       # legacy 2015 homothetic above -> emitted as U+033E
+    "\u034c": "velopharyngeal_friction",  # legacy 2015 almost equal above -> emitted as U+10790
+    "\u034d": "labial_spreading",   # left right arrow below
+    "\u034e": "whistled",           # upwards arrow below
+    "\u0353": "derhoticised",       # x below
+    "\u0354": "lateral_offset_left",   # left arrowhead below
+    "\u0355": "lateral_offset_right",  # right arrowhead below
+    "\u1ac1": "partial_voicing_init",    # combining left parenthesis above-left
+    "\u1ac2": "partial_voicing_final",   # combining right parenthesis above-right
+    "\u1ac3": "partial_devoicing_init",  # combining left parenthesis below-left
+    "\u1ac4": "partial_devoicing_final", # combining right parenthesis below-right
 }
 
 # Spacing segmental modifiers -> canonical name
@@ -196,6 +215,11 @@ SPACING_MOD_TO_NAME: dict[str, str] = {
     "\u02e4": "pharyngealised",     # ˤ
     "\u02b0": "sg",                 # ʰ (aspirated)
     "\u02bc": "ejective",           # ʼ
+    "\U00010790": "velopharyngeal_friction",  # 𐞐 canonical 2025 velopharyngeal friction
+    "\u02ec": "pre_voiced",         # ˬ
+    "\u02ed": "unaspirated",        # ˭
+    "\u2193": "ingressive",         # ↓
+    "\u2191": "egressive",          # ↑
 }
 
 # Single canonical CCC-respecting emission order for combining segmental diacritics
@@ -221,11 +245,26 @@ _BELOW_MOD_ORDER: tuple[tuple[str, str], ...] = (
     ("dental", "\u032a"),
     ("apical", "\u033a"),
     ("laminal", "\u033b"),
+    ("alveolar_ext", "\u0347"),
+    ("fortis", "\u0348"),
+    ("lenis", "\u0349"),
+    ("labial_spreading", "\u034d"),
+    ("whistled", "\u034e"),
+    ("derhoticised", "\u0353"),
+    ("lateral_offset_left", "\u0354"),
+    ("lateral_offset_right", "\u0355"),
 )
 _ABOVE_MOD_ORDER: tuple[tuple[str, str], ...] = (
     ("nasalised", "\u0303"),
     ("centralised", "\u0308"),
     ("mid_centralised", "\u033d"),
+    ("dentolabial", "\u0346"),
+    ("denasal", "\u034a"),
+    ("nasal_escape", "\u033e"),
+    ("partial_voicing_init", "\u1ac1"),
+    ("partial_voicing_final", "\u1ac2"),
+    ("partial_devoicing_init", "\u1ac3"),
+    ("partial_devoicing_final", "\u1ac4"),
 )
 _TOP_RIGHT_MOD_ORDER: tuple[tuple[str, str], ...] = (
     ("unreleased", "\u031a"),
@@ -241,6 +280,11 @@ _SPACING_MOD_ORDER: tuple[tuple[str, str], ...] = (
     ("sg", "\u02b0"),
     # release_mods emitted right here (between ʰ and ʼ)
     ("ejective", "\u02bc"),
+    ("velopharyngeal_friction", "\U00010790"),
+    ("pre_voiced", "\u02ec"),
+    ("unaspirated", "\u02ed"),
+    ("ingressive", "\u2193"),
+    ("egressive", "\u2191"),
 )
 
 LENGTH_CHARS: frozenset[str] = frozenset({"\u02d0", "\u02d1", "\u0306"})  # ː ˑ ◌̆
@@ -263,6 +307,7 @@ _DEFAULT_VOWEL_BASES: frozenset[str] = frozenset({
     "a", "e", "i", "o", "u", "y",
     "ɪ", "ʏ", "ʊ", "ø", "ɘ", "ɵ", "ɤ", "ə", "ɛ", "œ", "ɜ", "ɞ",
     "ʌ", "ɔ", "æ", "ɐ", "ɶ", "ɑ", "ɒ", "ɨ", "ʉ", "ɯ", "ɚ", "ɝ",
+    "ɿ", "ʅ", "ʮ", "ʯ", "ɷ", "ɩ",
 })
 
 # Consonantal/segmental modifier names (used for strict matching on literals & orthography)
@@ -774,6 +819,7 @@ def segment_to_flags(seg: Segment) -> tuple[str, dict[str, bool], str]:
         "rhoticised": "rhoticised" in seg.modifiers,
         "unreleased": "unreleased" in seg.modifiers,
         "velar_pharyngeal_overlay": "velar_pharyngeal_overlay" in seg.modifiers,
+        **{m: (m in seg.modifiers) for m in SEGMENTAL_MODIFIER_NAMES},
         "tone": seg.tone is not None,
         "high_tone": False,
         "high_mid_tone": False,
