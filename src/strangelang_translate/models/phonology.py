@@ -1188,6 +1188,27 @@ def _load_vowel_bases() -> frozenset[str]:
     return frozenset(bases)
 
 
+_IGNORE_SOFT_BASE: frozenset[str] = frozenset(
+    set(_SEGMENTAL_MODIFIER_NAMES)
+    | {
+        "stress",
+        "secondary_stress",
+        "tone",
+        "downstep",
+        "upstep",
+        "liquid",
+        "half_long",
+        "extra_short",
+        "diphthong",
+        "rtr",
+        "atr",
+        "near_high",
+        "near_low",
+    }
+    | _TONE_FEATURE_KEYS
+)
+
+
 class FeatureEngine:
     """SPE/Hayes distinctive-feature matcher and mutator for IPA phones."""
 
@@ -1210,6 +1231,8 @@ class FeatureEngine:
             }
             | set(_TONE_FEATURE_KEYS)
         )
+        self._features_cache: dict[str, dict[str, bool]] = {}
+        self._apply_cache: dict[tuple[str, tuple[tuple[str, bool], ...]], str] = {}
 
     @staticmethod
     def normalise_feature_name(name: str) -> str:
@@ -1252,8 +1275,10 @@ class FeatureEngine:
             ipa_tone_style="chao", include_prosody=True
         )
 
-    def get_features(self, phone: str) -> dict[str, bool]:
-        """Return full boolean feature vector for an IPA phone."""
+    def _get_features_cached(self, phone: str) -> dict[str, bool]:
+        cached = self._features_cache.get(phone)
+        if cached is not None:
+            return cached
         seg = parse_segment(phone)
         lookup_key = seg.feature_lookup_key
         base_entry = self._table.get(lookup_key)
@@ -1337,11 +1362,18 @@ class FeatureEngine:
         feats["liquid"] = bool(
             feats.get("son") and feats.get("cons") and not feats.get("nas") and not feats.get("syl")
         )
+        if len(self._features_cache) >= 8192:
+            self._features_cache.clear()
+        self._features_cache[phone] = feats
         return feats
+
+    def get_features(self, phone: str) -> dict[str, bool]:
+        """Return full boolean feature vector for an IPA phone."""
+        return dict(self._get_features_cached(phone))
 
     def matches(self, phone: str, specs: dict[str, bool]) -> bool:
         """Return True if phone satisfies all [+feat]/[-feat] specifications."""
-        feats = self.get_features(phone)
+        feats = self._get_features_cached(phone)
         for raw_key, expected in specs.items():
             key = self.normalise_feature_name(raw_key)
             if feats.get(key, False) != expected:
@@ -1350,9 +1382,20 @@ class FeatureEngine:
 
     def apply_features(self, phone: str, mutations: dict[str, bool]) -> str:
         """Apply feature mutations to a phone, returning the closest canonical IPA phone."""
-        seg = parse_segment(phone)
         norm_muts = {self.normalise_feature_name(k): v for k, v in mutations.items()}
-        current = self.get_features(phone)
+        cache_key = (phone, tuple(sorted(norm_muts.items())))
+        cached_res = self._apply_cache.get(cache_key)
+        if cached_res is not None:
+            return cached_res
+        res = self._apply_features_uncached(phone, norm_muts)
+        if len(self._apply_cache) >= 8192:
+            self._apply_cache.clear()
+        self._apply_cache[cache_key] = res
+        return res
+
+    def _apply_features_uncached(self, phone: str, norm_muts: dict[str, bool]) -> str:
+        seg = parse_segment(phone)
+        current = self._get_features_cached(phone)
 
         target_mods = set(seg.modifiers)
         target_length = seg.length
@@ -1567,38 +1610,27 @@ class FeatureEngine:
         best_seg = seg.feature_lookup_key or seg.base_str
         best_score: tuple[int, int, int] = (10_000, 10_000, 10_000)
 
+        ignore_soft = _IGNORE_SOFT_BASE
+        if any(k in non_supra for k in ("fricative", "cont", "stop", "affricate")):
+            ignore_soft = ignore_soft | {"strid"}
+        non_supra_items = tuple(non_supra.items())
+        soft_items = tuple((fk, fv) for fk, fv in desired.items() if fk not in ignore_soft)
+        target_syl = bool(current.get("syl"))
+        check_syl = "syl" not in non_supra
+
         for cand_seg, seg_data in self._table.items():
-            if "syl" not in non_supra and bool(seg_data["syl"]) != bool(current.get("syl")):
+            if check_syl and bool(seg_data["syl"]) != target_syl:
                 continue
-            hard_mismatches = sum(
-                1 for fk, fv in non_supra.items() if bool(seg_data.get(fk, False)) != fv
-            )
-            ignore_soft = (
-                set(_SEGMENTAL_MODIFIER_NAMES)
-                | {
-                    "stress",
-                    "secondary_stress",
-                    "tone",
-                    "downstep",
-                    "upstep",
-                    "liquid",
-                    "half_long",
-                    "extra_short",
-                    "diphthong",
-                    "rtr",
-                    "atr",
-                    "near_high",
-                    "near_low",
-                }
-                | _TONE_FEATURE_KEYS
-            )
-            if any(k in non_supra for k in ("fricative", "cont", "stop", "affricate")):
-                ignore_soft.add("strid")
-            soft_mismatches = sum(
-                1
-                for fk, fv in desired.items()
-                if fk not in ignore_soft and bool(seg_data.get(fk, False)) != fv
-            )
+            hard_mismatches = 0
+            for fk, fv in non_supra_items:
+                if bool(seg_data.get(fk, False)) != fv:
+                    hard_mismatches += 1
+            if hard_mismatches > best_score[0]:
+                continue
+            soft_mismatches = 0
+            for fk, fv in soft_items:
+                if bool(seg_data.get(fk, False)) != fv:
+                    soft_mismatches += 1
             rank = int(seg_data.get("rank", 5))
             score = (hard_mismatches, soft_mismatches, rank)
             if score < best_score:
@@ -1644,7 +1676,7 @@ class FeatureEngine:
         elif orig_base in inventory:
             matched = orig_base
         else:
-            src_feats = self.get_features(clean)
+            src_feats = self._get_features_cached(clean)
             best = inventory[0]
             best_dist = 10_000
             _dist_ignore = {
@@ -1662,7 +1694,7 @@ class FeatureEngine:
                 "diphthong",
             }
             for cand in inventory:
-                c_feats = self.get_features(cand)
+                c_feats = self._get_features_cached(cand)
                 if c_feats["syl"] != src_feats["syl"]:
                     continue
                 dist = sum(

@@ -444,6 +444,14 @@ class Segment:
         extended_tone_levels: bool = False,
     ) -> str:
         """Emit the ONE canonical IPA string representation for this Segment."""
+        return _canonical_str_cached(self, ipa_tone_style, include_prosody, extended_tone_levels)
+
+    def _canonical_str_uncached(
+        self,
+        ipa_tone_style: Literal["chao", "diacritics"] = "chao",
+        include_prosody: bool = True,
+        extended_tone_levels: bool = False,
+    ) -> str:
         out: list[str] = []
         if include_prosody and self.stress:
             out.append(STRESS_TO_CHAR[self.stress])
@@ -550,6 +558,16 @@ class Segment:
         if include_prosody and ipa_tone_style == "diacritics" and self.tone is not None:
             return unicodedata.normalize("NFC", result)
         return result
+
+
+@lru_cache(maxsize=8192)
+def _canonical_str_cached(
+    seg: Segment,
+    ipa_tone_style: Literal["chao", "diacritics"],
+    include_prosody: bool,
+    extended_tone_levels: bool,
+) -> str:
+    return seg._canonical_str_uncached(ipa_tone_style, include_prosody, extended_tone_levels)
 
 
 def _parse_chao_tone(chao_chars: list[str]) -> str | None:
@@ -770,6 +788,12 @@ def parse_segment(phone: str) -> Segment:
 
 def segment_to_flags(seg: Segment) -> tuple[str, dict[str, bool], str]:
     """Convert a :class:`Segment` into legacy ``(base, flags, stress_char)`` tuple."""
+    base, flags, stress_char = _segment_to_flags_cached(seg)
+    return base, flags.copy(), stress_char
+
+
+@lru_cache(maxsize=4096)
+def _segment_to_flags_cached(seg: Segment) -> tuple[str, dict[str, bool], str]:
     base = seg.base_str
     # Preserve pre-gesture and offglide in base for callers expecting complete base symbol
     if seg.pre_gesture:
