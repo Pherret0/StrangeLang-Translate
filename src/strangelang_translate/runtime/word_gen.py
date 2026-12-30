@@ -630,6 +630,114 @@ def partition_consonant_harmony(
     return list(consonants), list(consonants), []
 
 
+def has_valid_vowel_harmony_contrast(
+    vowels: list[str],
+    mode: str,
+    engine: FeatureEngine | None = None,
+) -> bool:
+    """Return True iff *vowels* yields two non-empty raw harmony groups before fallback."""
+    if not vowels or mode not in {"front_back", "rounding", "atr", "height", "nasal", "pharyngeal"}:
+        return False
+    eng = engine or get_feature_engine()
+    if mode == "front_back":
+        front: list[str] = []
+        back: list[str] = []
+        neutral: list[str] = []
+        for v in vowels:
+            feats = eng.get_features(v)
+            base, _, _ = eng.split_phone(v)
+            if feats.get("front") and not feats.get("round") and base in {"i", "e"}:
+                neutral.append(v)
+            elif base in {"a", "ɑ"}:
+                back.append(v)
+            elif feats.get("front"):
+                front.append(v)
+            elif feats.get("back") or feats.get("lo"):
+                back.append(v)
+            else:
+                neutral.append(v)
+        if not front and neutral:
+            front = [v for v in neutral if eng.get_features(v).get("front")]
+        return bool(front and back)
+    if mode == "rounding":
+        rnd = [v for v in vowels if eng.get_features(v).get("round")]
+        unrnd = [v for v in vowels if not eng.get_features(v).get("round")]
+        return bool(rnd and unrnd)
+    if mode == "atr":
+        plus_atr: list[str] = []
+        minus_atr: list[str] = []
+        neutral = []
+        for v in vowels:
+            feats = eng.get_features(v)
+            base, _, _ = eng.split_phone(v)
+            if feats.get("atr"):
+                plus_atr.append(v)
+            elif feats.get("rtr") or base in {"ɪ", "ʊ", "ɛ", "ɔ", "ʏ", "œ", "ʌ", "æ", "ɑ"}:
+                minus_atr.append(v)
+            elif base in {"a", "ə", "ɐ"}:
+                neutral.append(v)
+            elif base in {"i", "u", "e", "o", "y", "ø", "ɤ", "ɯ"}:
+                plus_atr.append(v)
+            else:
+                neutral.append(v)
+        if not minus_atr and neutral:
+            minus_atr = list(neutral)
+        return bool(plus_atr and minus_atr)
+    if mode == "height":
+        high: list[str] = []
+        mid_low: list[str] = []
+        neutral = []
+        for v in vowels:
+            feats = eng.get_features(v)
+            base, _, _ = eng.split_phone(v)
+            if feats.get("hi") or feats.get("near_high"):
+                high.append(v)
+            elif base == "a":
+                neutral.append(v)
+            elif feats.get("mid") or feats.get("lo") or feats.get("near_low"):
+                mid_low.append(v)
+            else:
+                neutral.append(v)
+        if not mid_low and neutral:
+            mid_low = list(neutral)
+        return bool(high and mid_low)
+    if mode == "nasal":
+        nas = [v for v in vowels if eng.get_features(v).get("nasalised")]
+        oral = [v for v in vowels if not eng.get_features(v).get("nasalised")]
+        return bool(nas and oral)
+    if mode == "pharyngeal":
+        phar: list[str] = []
+        plain: list[str] = []
+        for v in vowels:
+            feats = eng.get_features(v)
+            base, _, _ = eng.split_phone(v)
+            if base == "ə":
+                continue
+            elif (
+                feats.get("pharyngealised")
+                or feats.get("rtr")
+                or feats.get("pharyngeal")
+                or base in {"ɑ", "ɒ", "ɔ", "ʌ"}
+            ):
+                phar.append(v)
+            else:
+                plain.append(v)
+        return bool(phar and plain)
+    return False
+
+
+def has_valid_consonant_harmony_contrast(
+    consonants: list[str],
+    mode: str,
+    engine: FeatureEngine | None = None,
+) -> bool:
+    """Return True iff *consonants* yields two non-empty harmony groups for *mode*."""
+    if not consonants or mode not in {"sibilant", "laryngeal", "nasal", "liquid", "dorsal"}:
+        return False
+    ga, gb, _ = partition_consonant_harmony(consonants, mode, engine)
+    return bool(ga and gb)
+
+
 def apply_register_complex(
     phone: str,
     reg: RegisterComplex,

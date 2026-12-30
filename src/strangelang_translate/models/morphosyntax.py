@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from strangelang_translate.models.lexicon import Lexeme, UniversalPOS, parse_feature_key, serialise_feature_key
 from strangelang_translate.models.segment import parse_segment
@@ -1396,6 +1396,58 @@ class CliticRule(BaseModel):
         return value
 
 
+NPModifierOrder = Literal[
+    "auto",
+    # 14 attested Dryer (2018) / Cinque (2005) permutations
+    "Dem_Num_Adj_N",
+    "N_Adj_Num_Dem",
+    "Dem_Num_N_Adj",
+    "Dem_N_Adj_Num",
+    "N_Dem_Num_Adj",
+    "N_Adj_Dem_Num",
+    "Num_N_Adj_Dem",
+    "Dem_N_Num_Adj",
+    "Dem_Adj_N_Num",
+    "N_Num_Adj_Dem",
+    "Adj_N_Num_Dem",
+    "N_Dem_Adj_Num",
+    "Num_Adj_N_Dem",
+    "Adj_N_Dem_Num",
+    # 2 unattested-but-logical postnominal/split permutations (B2)
+    "Num_N_Dem_Adj",
+    "N_Num_Dem_Adj",
+    # 8 prenominal Greenberg U20 inversions (B1)
+    "Adj_Num_Dem_N",
+    "Adj_Dem_Num_N",
+    "Num_Dem_Adj_N",
+    "Num_Adj_Dem_N",
+    "Dem_Adj_Num_N",
+    "Adj_Dem_N_Num",
+    "Adj_Num_N_Dem",
+    "Num_Dem_N_Adj",
+]
+
+
+def derive_binary_np_orders(
+    order: str,
+) -> tuple[
+    Literal["det_noun", "noun_det"],
+    Literal["num_noun", "noun_num"],
+    Literal["adj_noun", "noun_adj"],
+] | None:
+    """Derive ``(det_noun_order, num_noun_order, adj_noun_order)`` from a 4-slot NP order string."""
+    if not order or order == "auto":
+        return None
+    parts = order.split("_")
+    if len(parts) != 4 or set(parts) != {"Dem", "Num", "Adj", "N"}:
+        return None
+    n_idx = parts.index("N")
+    det_o: Literal["det_noun", "noun_det"] = "det_noun" if parts.index("Dem") < n_idx else "noun_det"
+    num_o: Literal["num_noun", "noun_num"] = "num_noun" if parts.index("Num") < n_idx else "noun_num"
+    adj_o: Literal["adj_noun", "noun_adj"] = "adj_noun" if parts.index("Adj") < n_idx else "noun_adj"
+    return det_o, num_o, adj_o
+
+
 class SyntaxProfile(BaseModel):
     """Clause and phrase-level morphosyntactic configuration."""
 
@@ -1434,11 +1486,21 @@ class SyntaxProfile(BaseModel):
     genitive_order: Literal["possessor_possessed", "possessed_possessor"] = "possessed_possessor"
     det_noun_order: Literal["det_noun", "noun_det"] = "det_noun"
     num_noun_order: Literal["num_noun", "noun_num"] = "num_noun"
+    np_modifier_order: NPModifierOrder = "auto"
     aux_verb_order: Literal["aux_verb", "verb_aux"] = "aux_verb"
-    comparison_strategy: Literal["particle", "locative", "ablative", "exceed"] = "particle"
+    comparison_strategy: Literal["particle", "locative", "ablative", "exceed", "conjoined"] = "particle"
     rel_clause_order: Literal["rel_n", "n_rel", "correlative", "ihrc"] = "n_rel"
     resumptive_cutoff: Literal["none", "oblique", "direct_object", "all"] = "none"
-    polar_q_strategy: Literal["particle_final", "particle_initial", "inversion", "intonation"] = "intonation"
+    polar_q_strategy: Literal[
+        "particle_final", "particle_initial", "inversion", "intonation", "verb_morphology"
+    ] = "intonation"
+
+    @model_validator(mode="after")
+    def _sync_binary_np_orders(self) -> "SyntaxProfile":
+        derived = derive_binary_np_orders(self.np_modifier_order)
+        if derived is not None:
+            self.det_noun_order, self.num_noun_order, self.adj_noun_order = derived
+        return self
     wh_strategy: Literal["fronting", "in_situ"] = "fronting"
     prohibitive_strategy: Literal["same_as_neg", "dedicated_particle", "dedicated_affix"] = "same_as_neg"
     negation_strategy: Literal[

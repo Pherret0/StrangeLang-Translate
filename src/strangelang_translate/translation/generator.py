@@ -1020,12 +1020,20 @@ class ConlangGenerator:
         ):
             verb_features["Tense"] = "RemFut"
 
-        # Interrogative mood from punctuation/sentence_type (C1-5)
+        # Interrogative mood from punctuation/sentence_type (C1-5) or verb_morphology polar Q strategy
         if (
-            (ir.punctuation == "?" or getattr(ir, "sentence_type", "") == "interrogative")
+            (
+                ir.punctuation == "?"
+                or getattr(ir, "sentence_type", "") == "interrogative"
+                or (
+                    getattr(ir, "question_type", "") == "polar"
+                    and target.syntax.polar_q_strategy == "verb_morphology"
+                )
+            )
             and "Mood" not in verb_features
             and (
-                self._paradigm_has_feature(target, "VERB", "Mood", "Int")
+                target.syntax.polar_q_strategy == "verb_morphology"
+                or self._paradigm_has_feature(target, "VERB", "Mood", "Int")
                 or "Mood=Int" in target.syntax.analytic_markers
             )
         ):
@@ -1342,6 +1350,42 @@ class ConlangGenerator:
                             )
                         )
                     items_m.extend(realize_np(cmp_std, "Acc"))
+                elif strat == "conjoined":
+                    # Stassen conjoined comparative: "[X is big], Y not big"
+                    items_m.extend(realize_np(cmp_std, "Nom"))
+                    neg_ref = target.syntax.analytic_markers.get("Polarity=Neg", "not|PART")
+                    neg_lex = target.find_lexeme_by_id_or_concept(neg_ref)
+                    if neg_lex is not None:
+                        neg_surf = render_lexeme_surface(target, neg_lex, {}, neg_lex.ipa)
+                        items_m.append(
+                            (
+                                neg_surf,
+                                "".join(neg_lex.ipa),
+                                RenderedTokenEvent(
+                                    surface=neg_surf,
+                                    ipa="".join(neg_lex.ipa),
+                                    concept_id="Polarity=Neg",
+                                    pos=neg_lex.pos,
+                                    root_label="NEG",
+                                    feature_tags=[],
+                                    is_analytic_marker=True,
+                                ),
+                            )
+                        )
+                    pos_feats = {k: v for k, v in m_feats.items() if k != "Degree"}
+                    items_m.append(
+                        self._render_token(
+                            mod,
+                            pos_feats,
+                            target,
+                            oov_mode,
+                            donor_state,
+                            declarative_oov_chain,
+                            oov_borrowings,
+                            oov_records=oov_records,
+                            oov_cache=oov_cache,
+                        )
+                    )
                 else:
                     th_ref = target.syntax.analytic_markers.get("Role=Standard", "than|ADP")
                     th_lex = target.find_lexeme_by_id_or_concept(th_ref)
@@ -1952,12 +1996,7 @@ class ConlangGenerator:
                             )
                         )
 
-            core_np: list[tuple[str, str, RenderedTokenEvent]] = comp_items + [(head_surf, head_ipa, head_ev)]
-            if target.syntax.adj_noun_order == "adj_noun":
-                core_np = adj_items + core_np
-            else:
-                core_np = core_np + adj_items
-
+            np_order_spec = target.syntax.np_modifier_order
             if num_items:
                 # Numeral classifier attachment right after numeral (N2-2)
                 if (
@@ -1988,19 +2027,15 @@ class ConlangGenerator:
                                 ),
                             )
                         ]
-                if target.syntax.num_noun_order == "noun_num":
-                    core_np = core_np + num_items
-                else:
-                    core_np = num_items + core_np
 
-            # Analytic Specificity particle when not bound synthetically (N2-5)
+            sp_item_opt: tuple[str, str, RenderedTokenEvent] | None = None
             spec_val = tok_feats.get("Specificity")
             if spec_val and not self._paradigm_has_feature(target, "NOUN", "Specificity", spec_val):
                 sp_ref = target.syntax.analytic_markers.get(f"Specificity={spec_val}")
                 sp_lex = target.find_lexeme_by_id_or_concept(sp_ref) if sp_ref else None
                 if sp_lex is not None:
                     sp_surf = render_lexeme_surface(target, sp_lex, {}, sp_lex.ipa)
-                    sp_item = (
+                    sp_item_opt = (
                         sp_surf,
                         "".join(sp_lex.ipa),
                         RenderedTokenEvent(
@@ -2013,9 +2048,8 @@ class ConlangGenerator:
                             is_analytic_marker=True,
                         ),
                     )
-                    core_np = core_np + [sp_item] if target.syntax.det_noun_order == "noun_det" else [sp_item] + core_np
 
-            # Analytic Obviative marker when Obviation is active without synthetic noun affix (N3-3)
+            obv_item_opt: tuple[str, str, RenderedTokenEvent] | None = None
             obv_val = tok_feats.get("Obviative")
             if (
                 obv_val == "Obv"
@@ -2026,7 +2060,7 @@ class ConlangGenerator:
                 obv_lex = target.find_lexeme_by_id_or_concept(obv_ref) if obv_ref else None
                 if obv_lex is not None:
                     obv_surf = render_lexeme_surface(target, obv_lex, {}, obv_lex.ipa)
-                    obv_item = (
+                    obv_item_opt = (
                         obv_surf,
                         "".join(obv_lex.ipa),
                         RenderedTokenEvent(
@@ -2039,19 +2073,58 @@ class ConlangGenerator:
                             is_analytic_marker=True,
                         ),
                     )
-                    core_np = core_np + [obv_item] if target.syntax.det_noun_order == "noun_det" else [obv_item] + core_np
 
-            if inline_poss_items:
-                if target.syntax.genitive_order == "possessor_possessed":
-                    core_np = inline_poss_items + core_np
+            if np_order_spec != "auto" and set(np_order_spec.split("_")) == {"Dem", "Num", "Adj", "N"}:
+                n_slot: list[tuple[str, str, RenderedTokenEvent]] = comp_items + [(head_surf, head_ipa, head_ev)]
+                if inline_poss_items:
+                    if target.syntax.genitive_order == "possessor_possessed":
+                        n_slot = inline_poss_items + n_slot
+                    else:
+                        n_slot = n_slot + inline_poss_items
+                dem_slot = list(det_items)
+                if sp_item_opt is not None:
+                    dem_slot = dem_slot + [sp_item_opt] if target.syntax.det_noun_order == "noun_det" else [sp_item_opt] + dem_slot
+                if obv_item_opt is not None:
+                    dem_slot = dem_slot + [obv_item_opt] if target.syntax.det_noun_order == "noun_det" else [obv_item_opt] + dem_slot
+                np_slots: dict[str, list[tuple[str, str, RenderedTokenEvent]]] = {
+                    "N": n_slot,
+                    "Adj": adj_items,
+                    "Num": num_items,
+                    "Dem": dem_slot,
+                }
+                core_np = []
+                for slot_key in np_order_spec.split("_"):
+                    core_np.extend(np_slots[slot_key])
+            else:
+                core_np = comp_items + [(head_surf, head_ipa, head_ev)]
+                if target.syntax.adj_noun_order == "adj_noun":
+                    core_np = adj_items + core_np
                 else:
-                    core_np = core_np + inline_poss_items
+                    core_np = core_np + adj_items
 
-            if det_items:
-                if target.syntax.det_noun_order == "det_noun":
-                    core_np = det_items + core_np
-                else:
-                    core_np = core_np + det_items
+                if num_items:
+                    if target.syntax.num_noun_order == "noun_num":
+                        core_np = core_np + num_items
+                    else:
+                        core_np = num_items + core_np
+
+                if sp_item_opt is not None:
+                    core_np = core_np + [sp_item_opt] if target.syntax.det_noun_order == "noun_det" else [sp_item_opt] + core_np
+
+                if obv_item_opt is not None:
+                    core_np = core_np + [obv_item_opt] if target.syntax.det_noun_order == "noun_det" else [obv_item_opt] + core_np
+
+                if inline_poss_items:
+                    if target.syntax.genitive_order == "possessor_possessed":
+                        core_np = inline_poss_items + core_np
+                    else:
+                        core_np = core_np + inline_poss_items
+
+                if det_items:
+                    if target.syntax.det_noun_order == "det_noun":
+                        core_np = det_items + core_np
+                    else:
+                        core_np = core_np + det_items
 
             if rel_clauses:
                 rc_items: list[tuple[str, str, RenderedTokenEvent]] = []
@@ -2915,32 +2988,34 @@ class ConlangGenerator:
                     local_items = wh_items + [it for it in local_items if id(it) not in wh_set]
 
             # Polar question particle strategy (E1-6)
-            if is_main and ir.question_type == "polar" and not self._paradigm_has_feature(
-                target, "VERB", "Mood", "Int"
+            if (
+                is_main
+                and ir.question_type == "polar"
+                and target.syntax.polar_q_strategy in {"particle_initial", "particle_final"}
+                and not self._paradigm_has_feature(target, "VERB", "Mood", "Int")
             ):
                 strat_q = target.syntax.polar_q_strategy
-                if strat_q in {"particle_initial", "particle_final"}:
-                    q_ref = target.syntax.analytic_markers.get("Mood=Int", "q_part|PART")
-                    q_lex = target.find_lexeme_by_id_or_concept(q_ref)
-                    if q_lex is not None:
-                        q_surf = render_lexeme_surface(target, q_lex, {}, q_lex.ipa)
-                        q_item = (
-                            q_surf,
-                            "".join(q_lex.ipa),
-                            RenderedTokenEvent(
-                                surface=q_surf,
-                                ipa="".join(q_lex.ipa),
-                                concept_id="Mood=Int",
-                                pos=q_lex.pos,
-                                root_label="Q",
-                                feature_tags=[],
-                                is_analytic_marker=True,
-                            ),
-                        )
-                        if strat_q == "particle_initial":
-                            local_items = [q_item] + local_items
-                        else:
-                            local_items = local_items + [q_item]
+                q_ref = target.syntax.analytic_markers.get("Mood=Int", "q_part|PART")
+                q_lex = target.find_lexeme_by_id_or_concept(q_ref)
+                if q_lex is not None:
+                    q_surf = render_lexeme_surface(target, q_lex, {}, q_lex.ipa)
+                    q_item = (
+                        q_surf,
+                        "".join(q_lex.ipa),
+                        RenderedTokenEvent(
+                            surface=q_surf,
+                            ipa="".join(q_lex.ipa),
+                            concept_id="Mood=Int",
+                            pos=q_lex.pos,
+                            root_label="Q",
+                            feature_tags=[],
+                            is_analytic_marker=True,
+                        ),
+                    )
+                    if strat_q == "particle_initial":
+                        local_items = [q_item] + local_items
+                    else:
+                        local_items = local_items + [q_item]
 
             # Dedicated prohibitive particle when requested (E1-6)
             if is_main and ir.is_prohibitive and target.syntax.prohibitive_strategy == "dedicated_particle":
@@ -3663,7 +3738,7 @@ class ConlangGenerator:
                 if (
                     dim_key == "Mood"
                     and dim_val == "Int"
-                    and target.syntax.polar_q_strategy in {"particle_initial", "particle_final"}
+                    and target.syntax.polar_q_strategy in {"particle_initial", "particle_final", "verb_morphology"}
                 ):
                     continue
                 marker_key = f"{dim_key}={dim_val}"
