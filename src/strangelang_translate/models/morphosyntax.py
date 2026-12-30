@@ -906,7 +906,17 @@ class MorphParadigm(BaseModel):
     def compact_slots(self) -> dict[tuple[str, int], int]:
         """Normalise sparse or negative slot numbers to contiguous ``1..k`` per position."""
         mapping: dict[tuple[str, int], int] = {}
-        for pos_kind in ("prefix", "suffix", "infix", "circumfix", "reduplication", "suprafix", "template"):
+        for pos_kind in (
+            "prefix",
+            "suffix",
+            "infix",
+            "circumfix",
+            "reduplication",
+            "suprafix",
+            "template",
+            "disfix",
+            "metathesis",
+        ):
             unique_slots = sorted({r.slot for r in self.affixes if r.position == pos_kind})
             for new_idx, old_slot in enumerate(unique_slots, start=1):
                 mapping[(pos_kind, old_slot)] = new_idx
@@ -919,6 +929,8 @@ class MorphParadigm(BaseModel):
         target_features: dict[str, str],
         only_uncovered: bool = False,
         stem_ipa: list[str] | None = None,
+        *,
+        word_gen: Any = None,
     ) -> list[StemMutationRule]:
         if not self.stem_mutations:
             return []
@@ -931,7 +943,9 @@ class MorphParadigm(BaseModel):
                 continue
             if not sm.matches(effective_features):
                 continue
-            if stem_ipa and sm.conditioning_env and not affix_conditioning_matches(sm.conditioning_env, stem_ipa):
+            if stem_ipa and sm.conditioning_env and not affix_conditioning_matches(
+                sm.conditioning_env, stem_ipa, word_gen=word_gen
+            ):
                 continue
             selected.append(sm)
         return selected
@@ -1009,10 +1023,11 @@ class MorphParadigm(BaseModel):
         target_features: dict[str, str],
         only_uncovered: bool = False,
         stem_ipa: list[str] | None = None,
+        *,
+        word_gen: Any = None,
     ) -> tuple[list[AffixRule], list[AffixRule]]:
         effective_features = _effective_case_features(target_features, self.affixes)
-        disf: list[AffixRule] = []
-        meta: list[AffixRule] = []
+        slot_cands: dict[tuple[str, int], list[AffixRule]] = {}
         for rule in self.affixes:
             if rule.position not in {"disfix", "metathesis"} or not rule.features:
                 continue
@@ -1020,18 +1035,33 @@ class MorphParadigm(BaseModel):
                 continue
             if not rule.matches(effective_features):
                 continue
-            if stem_ipa and rule.conditioning_env and not affix_conditioning_matches(rule.conditioning_env, stem_ipa):
+            if stem_ipa and rule.conditioning_env and not affix_conditioning_matches(
+                rule.conditioning_env, stem_ipa, word_gen=word_gen
+            ):
                 continue
-            if rule.position == "disfix":
-                disf.append(rule)
+            slot_cands.setdefault((rule.position, rule.slot), []).append(rule)
+        disf: list[AffixRule] = []
+        meta: list[AffixRule] = []
+        for (pos_k, _), rules in sorted(slot_cands.items(), key=lambda kv: kv[0]):
+            rules.sort(
+                key=lambda r: (len(r.features), 1 if r.conditioning_env else 0),
+                reverse=True,
+            )
+            winner = rules[0]
+            if pos_k == "disfix":
+                disf.append(winner)
             else:
-                meta.append(rule)
+                meta.append(winner)
         disf.sort(key=lambda r: r.slot)
         meta.sort(key=lambda r: r.slot)
         return disf, meta
 
     def inflect_parts(
-        self, lexeme: Lexeme, target_features: dict[str, str]
+        self,
+        lexeme: Lexeme,
+        target_features: dict[str, str],
+        *,
+        word_gen: Any = None,
     ) -> tuple[list[str], list[str], list[str], list[str]]:
         """Inflect a lexeme, returning (prefixes, stem_or_base, suffixes, gloss_parts)."""
         merged_features = {**lexeme.inherent_features, **target_features}
@@ -1043,13 +1073,16 @@ class MorphParadigm(BaseModel):
                 return [], base_ipa, [], [v.upper() for _, v in sorted(target_features.items())]
             extra_feats = {k: v for k, v in merged_features.items() if k not in covered}
             pref_x, inf_x, suf_x, circ_x, red_x, sup_x, tmp_x = self._select_full_affix_rules(
-                extra_feats, only_uncovered=True, stem_ipa=base_ipa
+                extra_feats, only_uncovered=True, stem_ipa=base_ipa, word_gen=word_gen
             )
             dis_x, met_x = self._select_disfix_and_metathesis(
-                extra_feats, only_uncovered=True, stem_ipa=base_ipa
+                extra_feats, only_uncovered=True, stem_ipa=base_ipa, word_gen=word_gen
+            )
+            sm_x = self._select_stem_mutations(
+                extra_feats, only_uncovered=True, stem_ipa=base_ipa, word_gen=word_gen
             )
             prefixes, stem_out, suffixes, extra_gloss = self._apply_affix_bundle_to_stem(
-                base_ipa, pref_x, inf_x, suf_x, circ_x, red_x, sup_x, tmp_x, dis_x, met_x
+                base_ipa, pref_x, inf_x, suf_x, circ_x, red_x, sup_x, tmp_x, dis_x, met_x, sm_x
             )
             return prefixes, stem_out, suffixes, gloss + extra_gloss
 
@@ -1059,37 +1092,46 @@ class MorphParadigm(BaseModel):
                 form_ipa, p_len, mat_gloss, covered_keys = mat
                 extra_feats = {k: v for k, v in merged_features.items() if k not in covered_keys}
                 pref_x, inf_x, suf_x, circ_x, red_x, sup_x, tmp_x = self._select_full_affix_rules(
-                    extra_feats, only_uncovered=True, stem_ipa=form_ipa
+                    extra_feats, only_uncovered=True, stem_ipa=form_ipa, word_gen=word_gen
                 )
                 dis_x, met_x = self._select_disfix_and_metathesis(
-                    extra_feats, only_uncovered=True, stem_ipa=form_ipa
+                    extra_feats, only_uncovered=True, stem_ipa=form_ipa, word_gen=word_gen
                 )
                 prefs = form_ipa[:p_len] if 0 < p_len <= len(form_ipa) else []
                 body = form_ipa[p_len:] if 0 < p_len <= len(form_ipa) else list(form_ipa)
-                prefixes_x, body_out, suffixes_x, extra_gloss = self._apply_affix_bundle_to_stem(
-                    body, pref_x, inf_x, suf_x, circ_x, red_x, sup_x, tmp_x, dis_x, met_x
+                sm_x = self._select_stem_mutations(
+                    extra_feats, only_uncovered=True, stem_ipa=body, word_gen=word_gen
                 )
-                if prefixes_x or inf_x or suffixes_x or circ_x or red_x or sup_x or tmp_x or dis_x or met_x:
+                prefixes_x, body_out, suffixes_x, extra_gloss = self._apply_affix_bundle_to_stem(
+                    body, pref_x, inf_x, suf_x, circ_x, red_x, sup_x, tmp_x, dis_x, met_x, sm_x
+                )
+                if prefixes_x or inf_x or suffixes_x or circ_x or red_x or sup_x or tmp_x or dis_x or met_x or sm_x:
                     return prefixes_x + prefs, body_out, suffixes_x, mat_gloss + extra_gloss
                 return prefs, body, [], mat_gloss
 
         stem = self.extract_stem(lexeme)
         pref_r, inf_r, suf_r, circ_r, red_r, sup_r, tmp_r = self._select_full_affix_rules(
-            merged_features, only_uncovered=False, stem_ipa=stem
+            merged_features, only_uncovered=False, stem_ipa=stem, word_gen=word_gen
         )
         dis_r, met_r = self._select_disfix_and_metathesis(
-            merged_features, only_uncovered=False, stem_ipa=stem
+            merged_features, only_uncovered=False, stem_ipa=stem, word_gen=word_gen
         )
         sm_r = self._select_stem_mutations(
-            merged_features, only_uncovered=False, stem_ipa=stem
+            merged_features, only_uncovered=False, stem_ipa=stem, word_gen=word_gen
         )
         return self._apply_affix_bundle_to_stem(
             stem, pref_r, inf_r, suf_r, circ_r, red_r, sup_r, tmp_r, dis_r, met_r, sm_r
         )
 
-    def inflect(self, lexeme: Lexeme, target_features: dict[str, str]) -> tuple[list[str], list[str]]:
+    def inflect(
+        self,
+        lexeme: Lexeme,
+        target_features: dict[str, str],
+        *,
+        word_gen: Any = None,
+    ) -> tuple[list[str], list[str]]:
         """Inflect a lexeme according to target_features, returning (ipa_phones, gloss_parts)."""
-        prefixes, stem, suffixes, gloss = self.inflect_parts(lexeme, target_features)
+        prefixes, stem, suffixes, gloss = self.inflect_parts(lexeme, target_features, word_gen=word_gen)
         return prefixes + stem + suffixes, gloss
 
     def _select_full_affix_rules(
@@ -1097,6 +1139,8 @@ class MorphParadigm(BaseModel):
         target_features: dict[str, str],
         only_uncovered: bool = False,
         stem_ipa: list[str] | None = None,
+        *,
+        word_gen: Any = None,
     ) -> tuple[
         list[AffixRule],
         list[AffixRule],
@@ -1116,7 +1160,9 @@ class MorphParadigm(BaseModel):
                 continue
             if not rule.matches(effective_features):
                 continue
-            if stem_ipa and rule.conditioning_env and not affix_conditioning_matches(rule.conditioning_env, stem_ipa):
+            if stem_ipa and rule.conditioning_env and not affix_conditioning_matches(
+                rule.conditioning_env, stem_ipa, word_gen=word_gen
+            ):
                 continue
             slot_candidates.setdefault((rule.position, rule.slot), []).append(rule)
 
@@ -1280,7 +1326,12 @@ class MorphParadigm(BaseModel):
             bundles = bundles[:max_cells]
         return bundles or [dict(lexeme.inherent_features)]
 
-    def enumerate_forms(self, lexeme: Lexeme) -> list[tuple[dict[str, str], list[str]]]:
+    def enumerate_forms(
+        self,
+        lexeme: Lexeme,
+        *,
+        word_gen: Any = None,
+    ) -> list[tuple[dict[str, str], list[str]]]:
         """Enumerate all reachable inflected forms for reverse indexing and syncretism checks."""
         results: list[tuple[dict[str, str], list[str]]] = []
         seen_keys: set[str] = set()
@@ -1305,7 +1356,7 @@ class MorphParadigm(BaseModel):
             s_key = serialise_feature_key(b)
             if s_key in seen_keys:
                 continue
-            ipa, _ = self.inflect(lexeme, b)
+            ipa, _ = self.inflect(lexeme, b, word_gen=word_gen)
             seen_keys.add(s_key)
             results.append((b, ipa))
         if not results:

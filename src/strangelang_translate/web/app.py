@@ -69,7 +69,7 @@ from strangelang_translate.web.schemas import (
 
 _SESSION_COOKIE = "sl_session"
 _DESKTOP_TOKEN_COOKIE = "sl_desktop_token"
-_VALID_REGISTERS: set[str] = {"neutral", "formal", "informal", "conservative", "archaic"}
+_VALID_REGISTERS: set[str] = {"colloquial", "neutral", "formal", "conservative", "archaic"}
 
 
 def _pack_to_summary(entry: LoadedPackEntry) -> PackSummary:
@@ -907,6 +907,8 @@ def create_app(
         eff_reg: LexicalRegister | None = None
         if target_register and target_register.strip():
             reg_low = target_register.strip().lower()
+            if reg_low == "informal":
+                reg_low = "colloquial"
             if reg_low not in _VALID_REGISTERS:
                 raise HTTPException(
                     status_code=400,

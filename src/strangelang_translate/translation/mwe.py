@@ -818,11 +818,29 @@ class MWENormaliser:
                         ef.setdefault("Tense", "Pres")
                 elif tok.lemma == "have":
                     ef["Aspect"] = "Prf"
+                    if "Tense" not in ef and tok.features.get("VerbForm") != "Inf":
+                        t_low = tok.text.lower()
+                        aux_tense = tok.features.get("Tense")
+                        if aux_tense in {"Pres", "Past"}:
+                            ef["Tense"] = aux_tense
+                        elif t_low == "had":
+                            ef["Tense"] = "Past"
+                        elif t_low in {"has", "have"}:
+                            ef["Tense"] = "Pres"
                 elif tok.lemma == "be":
                     if tok.dep_rel == "aux:pass":
                         ef["Voice"] = "Pass"
                     else:
                         ef["Aspect"] = "Prog"
+                    if "Tense" not in ef and tok.features.get("VerbForm") not in {"Inf", "Part"}:
+                        t_low = tok.text.lower()
+                        aux_tense = tok.features.get("Tense")
+                        if aux_tense in {"Pres", "Past"}:
+                            ef["Tense"] = aux_tense
+                        elif t_low in {"was", "were"}:
+                            ef["Tense"] = "Past"
+                        elif t_low in {"am", "is", "are"}:
+                            ef["Tense"] = "Pres"
                 absorbed_ids.add(tok.token_id)
 
             elif (tok.dep_rel == "neg" or (tok.upos == "PART" and tok.lemma in {"not", "n't"})) and tok.head_id >= 0:

@@ -30,6 +30,7 @@ from strangelang_translate.models.morphosyntax import (
 
 # Paradigms exceeding this estimated cell count stay rule-based (sparse overrides only)
 EAGER_MATERIALISE_CELL_LIMIT = 64
+from strangelang_translate.models.stem_mutations import apply_stem_mutation
 from strangelang_translate.models.phonology import (
     TONE_TO_FEATURE,
     FeatureEngine,
@@ -435,6 +436,8 @@ def assemble_cell_with_boundaries(
     bundle: dict[str, str],
     stress_rule: str = "initial",
     prosody: ProsodyConfig | None = None,
+    *,
+    word_gen: object = None,
 ) -> tuple[list[str], list[int], int]:
     """Assemble ``(full_ipa, morpheme_boundaries, prefix_len)`` for one paradigm cell."""
     merged = {**lex.inherent_features, **bundle}
@@ -446,21 +449,29 @@ def assemble_cell_with_boundaries(
             return list(base_ipa), [], 0
         extra_feats = {k: v for k, v in merged.items() if k not in covered}
         pref_rules, infix_rules, suf_rules, circ_rules, redup_rules, sup_rules, tmp_rules = paradigm._select_full_affix_rules(
-            extra_feats, only_uncovered=True, stem_ipa=base_ipa
+            extra_feats, only_uncovered=True, stem_ipa=base_ipa, word_gen=word_gen
         )
         dis_rules, met_rules = paradigm._select_disfix_and_metathesis(
-            extra_feats, only_uncovered=True, stem_ipa=base_ipa
+            extra_feats, only_uncovered=True, stem_ipa=base_ipa, word_gen=word_gen
+        )
+        sm_rules = paradigm._select_stem_mutations(
+            extra_feats, only_uncovered=True, stem_ipa=base_ipa, word_gen=word_gen
         )
         stem = list(base_ipa)
     else:
         stem = paradigm.extract_stem(lex)
         pref_rules, infix_rules, suf_rules, circ_rules, redup_rules, sup_rules, tmp_rules = paradigm._select_full_affix_rules(
-            merged, only_uncovered=False, stem_ipa=stem
+            merged, only_uncovered=False, stem_ipa=stem, word_gen=word_gen
         )
         dis_rules, met_rules = paradigm._select_disfix_and_metathesis(
-            merged, only_uncovered=False, stem_ipa=stem
+            merged, only_uncovered=False, stem_ipa=stem, word_gen=word_gen
+        )
+        sm_rules = paradigm._select_stem_mutations(
+            merged, only_uncovered=False, stem_ipa=stem, word_gen=word_gen
         )
 
+    for sm_r in sm_rules:
+        stem, _ = apply_stem_mutation(stem, sm_r)
     for trule in tmp_rules:
         if trule.template_pattern:
             stem = apply_templatic_pattern(stem, trule.template_pattern, engine=eng)
@@ -588,13 +599,14 @@ def materialise_lexeme_forms(
     prosody: ProsodyConfig | None = None,
     *,
     force_eager: bool = False,
+    word_gen: object = None,
 ) -> None:
     """Populate ``lex.forms``, ``form_boundaries``, ``form_prefix_lens``, and ``form_accents``.
 
     For large paradigms (> ``EAGER_MATERIALISE_CELL_LIMIT`` estimated cells), leaves ``lex.forms``
     sparse and relies on lazy rule-based inflection unless *force_eager* is True (C1-6).
     """
-    if not paradigm.affixes:
+    if not paradigm.affixes and not paradigm.stem_mutations:
         return
     if not force_eager and paradigm.estimated_cell_count() > EAGER_MATERIALISE_CELL_LIMIT:
         if overwrite:
@@ -615,7 +627,7 @@ def materialise_lexeme_forms(
         if not overwrite and fkey in lex.forms:
             continue
         full_ipa, bnds, p_len = assemble_cell_with_boundaries(
-            lex, paradigm, b, prosody=prosody
+            lex, paradigm, b, prosody=prosody, word_gen=word_gen
         )
         lex.forms[fkey] = full_ipa
         lex.form_boundaries[fkey] = bnds

@@ -531,6 +531,10 @@ class ConlangGenerator:
             ir, target, source_has_articles=source_has_articles
         )
         unresolved = [p for p in all_prompts if p.prompt_id not in tags]
+        prev_manual_tags = self._ctx().get("manual_tag_keys", set())
+        prev_on_tok = self._ctx().get("on_token_rendered")
+        prev_sp_gender = self._ctx().get("active_speaker_gender")
+        prev_kin_avoid = self._ctx().get("active_kin_avoidance", False)
         self._active_register = register
         self._ctx()["manual_tag_keys"] = set(tags.keys())
         self._active_domain_donors = domain_donors
@@ -575,9 +579,10 @@ class ConlangGenerator:
             self._active_pron_resolver = None
             self._active_oov_warnings = []
             self._token_prefix_lens = {}
-            self._ctx()["on_token_rendered"] = None
-            self._ctx()["active_speaker_gender"] = None
-            self._ctx()["active_kin_avoidance"] = False
+            self._ctx()["on_token_rendered"] = prev_on_tok
+            self._ctx()["active_speaker_gender"] = prev_sp_gender
+            self._ctx()["active_kin_avoidance"] = prev_kin_avoid
+            self._ctx()["manual_tag_keys"] = prev_manual_tags
 
     def _realize_ir(
         self,
@@ -766,6 +771,22 @@ class ConlangGenerator:
                 and theme_ch.features.get("Definiteness") in {None, "Ind", "Bare"}
             )
             if is_exist:
+                if theme_ch is not None and verb_features.get("Polarity") != "Neg":
+                    no_det = next(
+                        (
+                            c
+                            for c in ir.children_of(theme_ch.token_id)
+                            if c.dep_rel == "det" and c.concept_id.split("|", 1)[0].lower() == "no"
+                        ),
+                        None,
+                    )
+                    if (
+                        no_det is not None
+                        and target.syntax.suppletive_neg_existential
+                        and "Exist=Neg" in target.syntax.analytic_markers
+                    ):
+                        visited_ids.add(no_det.token_id)
+                        verb_features["Polarity"] = "Neg"
                 if (
                     verb_features.get("Polarity") == "Neg"
                     and target.syntax.suppletive_neg_existential
@@ -835,8 +856,21 @@ class ConlangGenerator:
                             "Form" if target.syntax.honorific_system == "tv_binary"
                             else ("Polite" if target.syntax.honorific_system == "keigo" else "Krama")
                         )
+                        for pt in ir.tokens:
+                            if pt.concept_id.split("|", 1)[0].lower() in {"please", "kindly"}:
+                                visited_ids.add(pt.token_id)
             else:
                 c_vf.pop("PoliteCue", None)
+            if target.syntax.discourse_particles and is_main_cl:
+                for ch in ir.children_of(c_tok.token_id):
+                    if ch.dep_rel == "advmod" and ch.token_id not in visited_ids:
+                        lem_d = ch.concept_id.split("|", 1)[0].lower()
+                        if lem_d in {"indeed", "surely", "really"} and "Discourse=Emph" in target.syntax.analytic_markers:
+                            c_vf.setdefault("Discourse", "Emph")
+                            visited_ids.add(ch.token_id)
+                        elif lem_d in {"perhaps", "maybe"} and "Discourse=Soft" in target.syntax.analytic_markers:
+                            c_vf.setdefault("Discourse", "Soft")
+                            visited_ids.add(ch.token_id)
 
         _extract_clause_pragmatics(root, verb_features, is_main_cl=True)
         active_polite = verb_features.get("Polite")
@@ -1536,7 +1570,11 @@ class ConlangGenerator:
                 poss_clus = primary_poss.features.get("Clusivity")
                 has_any_poss_aff = self._paradigm_has_poss_affix(target, head_lex, tok.pos)
                 locus = target.syntax.possession_locus
-                if target.syntax.alienability_distinction:
+                if is_construct_head and locus != "double":
+                    head_mark_poss = False
+                    dep_mark_poss = False
+                    use_al_linker = False
+                elif target.syntax.alienability_distinction:
                     poss_type = resolve_poss_type(head_lex, tok.concept_id)
                     if poss_type == "Inal":
                         head_mark_poss = has_any_poss_aff
@@ -1729,7 +1767,7 @@ class ConlangGenerator:
                             }
                             if p_tok.features.get("Clusivity"):
                                 clf_feats["PossClusivity"] = p_tok.features["Clusivity"]
-                            clf_ipa, clf_tags = al_par.inflect(al_lex, clf_feats)
+                            clf_ipa, clf_tags = al_par.inflect(al_lex, clf_feats, word_gen=target.phonology.word_gen)
                             clf_surf = render_lexeme_surface(target, al_lex, clf_feats, clf_ipa)
                             clf_item = (
                                 clf_surf,
@@ -1826,11 +1864,14 @@ class ConlangGenerator:
                 for d_tok in explicit_dets:
                     visited_ids.add(d_tok.token_id)
                     d_feats = {**np_agree_feats, "Case": role_case, "Number": tok_feats["Number"]}
-                    # Tier 3 Spatial Deixis demonstrative marker override (N3-3)
+                    # Tier 2/3 Demonstrative / Spatial Deixis marker override (E2-5, N3-3)
                     dx_val = d_tok.features.get("Deixis")
                     if (
                         dx_val
-                        and target.syntax.spatial_deixis_system != "none"
+                        and (
+                            target.syntax.spatial_deixis_system != "none"
+                            or target.syntax.demonstrative_system in {"three_way", "three_way_visibility"}
+                        )
                         and f"Deixis={dx_val}" in target.syntax.analytic_markers
                     ):
                         dx_ref = target.syntax.analytic_markers[f"Deixis={dx_val}"]
@@ -1884,7 +1925,7 @@ class ConlangGenerator:
                         det_par = target.get_paradigm("DET", det_lex.inflection_class)
                         d_feat_tags: list[str] = []
                         if det_par is not None:
-                            d_prefs, d_stem, d_sufs, d_feat_tags = det_par.inflect_parts(det_lex, det_feats)
+                            d_prefs, d_stem, d_sufs, d_feat_tags = det_par.inflect_parts(det_lex, det_feats, word_gen=target.phonology.word_gen)
                             d_ipa_list = d_prefs + d_stem + d_sufs
                         else:
                             d_irreg = resolve_irregular_form(det_lex, det_feats)
@@ -2115,7 +2156,7 @@ class ConlangGenerator:
                         inf_adp_feats = {
                             k: v for k, v in tok_feats.items() if k in {"Person", "Number", "Gender"}
                         }
-                        a_ipa, a_tags = adp_par.inflect(adp_lex, inf_adp_feats)
+                        a_ipa, a_tags = adp_par.inflect(adp_lex, inf_adp_feats, word_gen=target.phonology.word_gen)
                         a_surf = render_lexeme_surface(target, adp_lex, inf_adp_feats, a_ipa)
                         core_np = [
                             (
@@ -2249,8 +2290,14 @@ class ConlangGenerator:
 
             # Attach NP-scoped clitics (E2-4)
             if core_np and target.syntax.clitics:
+                _verbal_cl_dims = {"Tense", "Aspect", "Mood", "Polarity", "Voice", "Evident", "Mirative", "Polite", "SwitchRef", "AssocMot"}
                 for cl in target.syntax.clitics:
                     if cl.host_pos not in {"NP", "NOUN", "ANY"}:
+                        continue
+                    if cl.host_pos == "ANY" and (
+                        cl.placement in {"wackernagel_2p", "phrase_edge_initial", "phrase_edge_final", "mesoclitic"}
+                        or any(d in _verbal_cl_dims for d in cl.features)
+                    ):
                         continue
                     if not cl.ipa:
                         continue
@@ -2415,11 +2462,16 @@ class ConlangGenerator:
             c_conjs = [c for c in c_children if c.dep_rel == "conj" and c.pos in {"VERB", "AUX"}]
             c_ccs = [c for c in c_children if c.dep_rel == "cc"]
 
+            eff_c_subj = c_subj or (
+                matrix_subj
+                if (not is_main and c_root.dep_rel in {"conj", "xcomp"} and matrix_subj is not None)
+                else None
+            )
             is_svc_link = (
                 not is_main
                 and target.syntax.clause_chaining == "svc"
                 and c_root.dep_rel in {"conj", "xcomp"}
-                and _subjects_corefer(matrix_subj, c_subj)
+                and _subjects_corefer(matrix_subj, eff_c_subj)
             )
             is_converb_link = (
                 not is_main
@@ -2455,7 +2507,7 @@ class ConlangGenerator:
             if not is_main:
                 _extract_clause_pragmatics(c_root, c_vf, is_main_cl=False)
                 if target.syntax.clause_chaining == "switch_reference" and c_root.dep_rel in {"advcl", "conj", "xcomp"}:
-                    c_vf["SwitchRef"] = "SS" if _subjects_corefer(matrix_subj, c_subj) else "DS"
+                    c_vf["SwitchRef"] = "SS" if _subjects_corefer(matrix_subj, eff_c_subj) else "DS"
                 elif is_converb_link:
                     c_vf["VerbForm"] = "Conv"
                     if not any(
@@ -2942,7 +2994,7 @@ class ConlangGenerator:
             # Attach clause-scoped & Wackernagel 2P clitics (E2-4)
             if local_items and target.syntax.clitics:
                 for cl in target.syntax.clitics:
-                    if cl.host_pos not in {"CLAUSE", "VERB"}:
+                    if cl.host_pos not in {"CLAUSE", "VERB", "ANY"}:
                         continue
                     if not cl.ipa:
                         continue
@@ -3026,7 +3078,15 @@ class ConlangGenerator:
                             local_items = local_items + [
                                 ("", "|", RenderedTokenEvent(surface="", ipa="|", concept_id="PROSODY|MINOR", pos="PUNCT", root_label="|", is_analytic_marker=True))
                             ]
-                        if cc_cl_items and target.syntax.clause_chaining != "svc":
+                        cj_subj = next(
+                            (t for t in ir.children_of(cj_cl.token_id) if t.dep_rel in {"nsubj", "nsubj:pass"}),
+                            None,
+                        )
+                        suppress_cc_svc = (
+                            target.syntax.clause_chaining == "svc"
+                            and (cj_subj is None or _subjects_corefer(eff_mat_subj, cj_subj))
+                        )
+                        if cc_cl_items and not suppress_cc_svc:
                             local_items = local_items + cc_cl_items
                         cc_cl_items = []
                         local_items = local_items + realize_clause(cj_cl, is_main=False, matrix_subj=eff_mat_subj)
@@ -3425,7 +3485,7 @@ class ConlangGenerator:
                     k: verb_features[k] for k in ("Person", "Number", "Tense") if k in verb_features
                 }
                 if neg_par is not None and neg_par.affixes:
-                    n_ipa, n_tags = neg_par.inflect(neg_lex, n_agr)
+                    n_ipa, n_tags = neg_par.inflect(neg_lex, n_agr, word_gen=target.phonology.word_gen)
                 else:
                     n_ipa, n_tags = list(neg_lex.ipa), []
                 n_surf = render_lexeme_surface(target, neg_lex, n_agr, n_ipa)
@@ -3528,7 +3588,7 @@ class ConlangGenerator:
                         "Number": verb_features.get("Number", "Sing"),
                     }
                     if aux_p:
-                        a_ipa, a_gl = aux_p.inflect(aux_lex, aux_feats)
+                        a_ipa, a_gl = aux_p.inflect(aux_lex, aux_feats, word_gen=target.phonology.word_gen)
                     else:
                         a_ipa, a_gl = list(aux_lex.ipa), [tense.upper()]
                     a_surf = render_lexeme_surface(target, aux_lex, aux_feats, a_ipa)
@@ -3638,6 +3698,31 @@ class ConlangGenerator:
         # Negation particle if Polarity=Neg (including bipartite Jespersen ne...pas & negative auxiliary)
         if neg_aux_item is not None:
             cluster.insert(0, neg_aux_item)
+        elif (
+            verb_features.get("Polarity") == "Neg"
+            and target.syntax.negation_strategy == "bipartite"
+            and self._paradigm_has_feature(target, "VERB", "Polarity", "Neg")
+        ):
+            # Bound ne-/v_neg affix already on verb; still append post-verbal bipartite particle
+            post_ref = target.syntax.analytic_markers.get("Polarity=Neg:post")
+            post_lex = target.find_lexeme_by_id_or_concept(post_ref) if post_ref else None
+            if post_lex is not None:
+                p_surf = render_lexeme_surface(target, post_lex, {}, post_lex.ipa)
+                cluster.append(
+                    (
+                        p_surf,
+                        "".join(post_lex.ipa),
+                        RenderedTokenEvent(
+                            surface=p_surf,
+                            ipa="".join(post_lex.ipa),
+                            concept_id="Polarity=Neg:post",
+                            pos=post_lex.pos,
+                            root_label="NEG",
+                            feature_tags=[],
+                            is_analytic_marker=True,
+                        ),
+                    )
+                )
         elif verb_features.get("Polarity") == "Neg" and not self._paradigm_has_feature(
             target, "VERB", "Polarity", "Neg"
         ):
@@ -3874,7 +3959,7 @@ class ConlangGenerator:
                             concepts=[tok.concept_id],
                             inflection_class=unreg_par.inflection_class,
                         )
-                        prefs, _, sufs, feat_tags = unreg_par.inflect_parts(dummy, features)
+                        prefs, _, sufs, feat_tags = unreg_par.inflect_parts(dummy, features, word_gen=target.phonology.word_gen)
                         stem_out = lit_out
                         if unreg_par.stem_strip_ipa:
                             strip_orth = target.phonology.ipa_to_orthography(unreg_par.stem_strip_ipa)
@@ -4263,7 +4348,7 @@ class ConlangGenerator:
         paradigm = target.get_paradigm(lex.pos, lex.inflection_class)
         prefix_len = 0
         if paradigm is not None:
-            prefs, stem_base, sufs, feat_tags = paradigm.inflect_parts(lex, features)
+            prefs, stem_base, sufs, feat_tags = paradigm.inflect_parts(lex, features, word_gen=target.phonology.word_gen)
             if incorporated_obj is not None:
                 inc_ipa, inc_label = incorporated_obj
                 stem_base = list(inc_ipa) + list(stem_base)

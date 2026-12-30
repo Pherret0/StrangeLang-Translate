@@ -2258,10 +2258,11 @@ class PronunciationResolver:
         key = _normalise_lookup_word(word).replace("_", " ") or word.strip().lower()
         if key and key not in self._warned_words:
             self._warned_words.add(key)
-            self.warnings.append(
-                f"Used offline rule-based G2P pronunciation fallback for '{key}' "
-                f"(external pronunciation datasets unavailable or entry absent)."
-            )
+            if len(self.warnings) < 200:
+                self.warnings.append(
+                    f"Used offline rule-based G2P pronunciation fallback for '{key}' "
+                    f"(external pronunciation datasets unavailable or entry absent)."
+                )
         return None, "fallback_g2p"
 
 

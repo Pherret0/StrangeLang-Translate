@@ -918,43 +918,62 @@ class AsymmetryDetector:
         tags = manual_tags or {}
         prompts: list[AmbiguityPrompt] = []
 
-        # 1. Pro-drop 3SG subject pronoun gender gap
+        # 1. Pro-drop 3SG subject pronoun gender gap (skip existentials; default weather to 'it')
         root = ir.by_id(ir.root_id)
         if root is not None:
             has_subj = any(
                 t.head_id == root.token_id and t.dep_rel in {"nsubj", "nsubj:pass"}
                 for t in ir.tokens
             )
-            if not has_subj and root.features.get("Person") == "3" and root.features.get("Number", "Sing") == "Sing":
+            is_existential = root.features.get("Exist") in {"Pos", "Neg"}
+            root_lem = root.concept_id.split("|", 1)[0].lower()
+            is_weather = root_lem in {"rain", "snow", "hail", "drizzle", "sleet", "thunder", "storm", "freeze"} or (
+                root_lem == "be"
+                and any(
+                    t.head_id == root.token_id
+                    and t.dep_rel in {"acomp", "attr"}
+                    and t.concept_id.split("|", 1)[0].lower()
+                    in {"cold", "hot", "warm", "sunny", "cloudy", "windy", "foggy", "rainy", "snowy"}
+                    for t in ir.tokens
+                )
+            )
+            if (
+                not has_subj
+                and not is_existential
+                and root.features.get("Person") == "3"
+                and root.features.get("Number", "Sing") == "Sing"
+            ):
                 pid = f"tok_{root.token_id}:asymmetry:SubjPronoun"
                 if pid not in tags:
+                    rec_id = "concept=it|PRON" if is_weather else "concept=he|PRON"
+                    sev: Literal["blocking", "silent_default"] = "silent_default" if is_weather else "blocking"
                     opts = [
                         AmbiguityOption(
                             option_id="concept=he|PRON",
                             label="he (3SG.MASC)",
                             detail="Omitted 3SG subject realised as 'he'.",
-                            confidence=0.35,
+                            confidence=0.10 if is_weather else 0.35,
                             concept_override="he|PRON",
                         ),
                         AmbiguityOption(
                             option_id="concept=she|PRON",
                             label="she (3SG.FEM)",
                             detail="Omitted 3SG subject realised as 'she'.",
-                            confidence=0.35,
+                            confidence=0.05 if is_weather else 0.35,
                             concept_override="she|PRON",
                         ),
                         AmbiguityOption(
                             option_id="concept=it|PRON",
                             label="it (3SG.NEUT)",
                             detail="Omitted 3SG subject realised as 'it'.",
-                            confidence=0.20,
+                            confidence=0.80 if is_weather else 0.20,
                             concept_override="it|PRON",
                         ),
                         AmbiguityOption(
                             option_id="concept=they|PRON",
                             label="they (singular neutral)",
                             detail="Omitted 3SG subject realised as gender-neutral 'they'.",
-                            confidence=0.10,
+                            confidence=0.05 if is_weather else 0.10,
                             concept_override="they|PRON",
                         ),
                     ]
@@ -967,8 +986,8 @@ class AsymmetryDetector:
                             context_sentence=ir.raw_text,
                             question=f"'{source.metadata.name}' dropped the 3SG subject on '{root.source_span or root.concept_id}'. Which English subject pronoun should be used?",
                             options=opts,
-                            recommended_option_id="concept=he|PRON",
-                            severity="blocking",
+                            recommended_option_id=rec_id,
+                            severity=sev,
                             category="subject_pronoun",
                         )
                     )

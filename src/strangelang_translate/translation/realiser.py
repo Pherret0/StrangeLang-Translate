@@ -308,18 +308,47 @@ class EnglishRealiser:
             if subj is not None
             else []
         )
+        is_exist = c_root.features.get("Exist") in {"Pos", "Neg"} or (
+            c_root.concept_id in {"be|VERB", "not_exist|VERB"}
+            and subj is None
+            and any(c.dep_rel == "attr" for c in children)
+        )
+        if (
+            not subj_words
+            and is_main
+            and not is_exist
+            and c_root.pos == "VERB"
+            and c_root.features.get("Mood") != "Imp"
+        ):
+            r_pers = c_root.features.get("Person")
+            r_num = c_root.features.get("Number", "Sing")
+            if (r_pers, r_num) == ("1", "Sing"):
+                subj_words = ["I"]
+            elif r_pers == "1" and r_num in {"Plur", "Dual", "Trial", "Paucal"}:
+                subj_words = ["we"]
+            elif r_pers == "2":
+                subj_words = ["you"]
+            elif r_pers == "3" and r_num in {"Plur", "Dual", "Trial", "Paucal"}:
+                subj_words = ["they"]
+        eff_verb_tok = (
+            c_root.model_copy(
+                update={
+                    "features": {
+                        **c_root.features,
+                        "Person": "3",
+                        "Number": subj.features.get("Number", "Sing") if subj is not None else "Sing",
+                    }
+                }
+            )
+            if is_exist
+            else c_root
+        )
         verb_words = self._realise_verb_phrase(
-            c_root,
+            eff_verb_tok,
             subj,
             modal_aux=modal_aux,
             source_state=source_state,
             is_question=(is_question and not (is_wh and subj_is_wh)),
-        )
-
-        is_exist = c_root.features.get("Exist") in {"Pos", "Neg"} or (
-            c_root.concept_id == "be|VERB"
-            and subj is None
-            and any(c.dep_rel == "attr" for c in children)
         )
         words: list[str] = []
         for mk in marks:
@@ -356,9 +385,11 @@ class EnglishRealiser:
         elif am_val == "Subseq":
             am_post = ["and", "go"]
 
-        if is_exist and not subj_words:
+        if is_exist and (not subj_words or (c_root.features.get("Exist") in {"Pos", "Neg"} and obj is None and not comps)):
             words.append("there")
             words.extend(verb_words)
+            if subj_words:
+                words.extend(subj_words)
         elif is_question and not (is_wh and subj_is_wh) and subj_words and verb_words:
             words.append(verb_words[0])
             words.extend(subj_words)
@@ -604,7 +635,10 @@ class EnglishRealiser:
     ) -> list[str]:
         raw_concept = verb.concept_id.split("|")[0]
         src_lex = _lookup_hint_lexeme(verb, source_state)
-        if src_lex and src_lex.en_surface:
+        if raw_concept in {"not_exist", "not exist"}:
+            parts = ["be"]
+            neg = True
+        elif src_lex and src_lex.en_surface:
             parts = src_lex.en_surface.split()
         else:
             parts = raw_concept.split("_")
@@ -615,7 +649,11 @@ class EnglishRealiser:
         aspect = verb.features.get("Aspect", "")
         mood = verb.features.get("Mood", "")
         voice = verb.features.get("Voice", "")
-        neg = verb.features.get("Polarity") == "Neg" or verb.features.get("Exist") == "Neg"
+        neg = (
+            raw_concept in {"not_exist", "not exist"}
+            or verb.features.get("Polarity") == "Neg"
+            or verb.features.get("Exist") == "Neg"
+        )
 
         person = verb.features.get("Person") or (subj.features.get("Person") if subj else "3")
         number = verb.features.get("Number") or (subj.features.get("Number") if subj else "Sing")

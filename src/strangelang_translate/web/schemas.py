@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from strangelang_translate.models.lexicon import LexicalRegister
 from strangelang_translate.pack.loader import DatasetLicencePolicy
@@ -104,6 +104,13 @@ class TranslateRequest(BaseModel):
     disambiguation_mode: Literal["auto_review", "interactive"] = "auto_review"
     manual_tags: dict[str, str] = Field(default_factory=dict)
     include_ipa: bool = False
+
+    @field_validator("target_register", mode="before")
+    @classmethod
+    def _alias_informal_to_colloquial(cls, value: object) -> object:
+        if isinstance(value, str) and value.strip().lower() == "informal":
+            return "colloquial"
+        return value
 
 
 class TranslateResponse(BaseModel):

@@ -229,10 +229,11 @@ class DomainResolver:
                     self._pin_callback(concept_id, hits, "offline_heuristic")
                 if concept_id not in self._warned_concepts:
                     self._warned_concepts.add(concept_id)
-                    self.warnings.append(
-                        f"Used offline heuristic semantic-domain fallback for '{concept_id}' -> {hits} "
-                        f"(curated XWND cache unavailable or missing concept)."
-                    )
+                    if len(self.warnings) < 200:
+                        self.warnings.append(
+                            f"Used offline heuristic semantic-domain fallback for '{concept_id}' -> {hits} "
+                            f"(curated XWND cache unavailable or missing concept)."
+                        )
                 return hits
 
         pos = lexeme.pos if lexeme is not None else (

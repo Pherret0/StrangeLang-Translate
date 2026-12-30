@@ -1,5 +1,5 @@
 export type DatasetLicencePolicy = "allow_sharealike" | "permissive_only";
-export type LexicalRegister = "neutral" | "formal" | "informal" | "conservative" | "archaic";
+export type LexicalRegister = "neutral" | "formal" | "colloquial" | "conservative" | "archaic";
 
 export interface TranslateCapabilities {
   allow_pack_upload: boolean;
@@ -22,6 +22,7 @@ export interface TranslateCapabilities {
   enable_extipa?: boolean;
   enable_para_ipa?: boolean;
   show_rare_typology?: boolean;
+  enable_xsampa_input?: boolean;
 }
 
 export interface ParserOption {

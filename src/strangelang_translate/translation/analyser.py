@@ -116,7 +116,7 @@ class ReverseIndex(BaseModel):
 
             paradigm = state.get_paradigm(lex.pos, lex.inflection_class)
             # Always index extracted stem for lazy multi-slot reverse analysis
-            if paradigm is not None and paradigm.affixes:
+            if paradigm is not None and (paradigm.affixes or paradigm.stem_mutations):
                 stem_ipa = paradigm.extract_stem(lex)
                 stem_key = _norm_key(state.phonology.ipa_to_orthography(stem_ipa))
                 if stem_key:
@@ -170,7 +170,7 @@ class ReverseIndex(BaseModel):
 
             forms: list[tuple[dict[str, str], list[str]]]
             if paradigm is not None and par_eager.get(paradigm.paradigm_id, False):
-                forms = paradigm.enumerate_forms(lex)
+                forms = paradigm.enumerate_forms(lex, word_gen=state.phonology.word_gen)
             else:
                 forms = []
                 for k_str, form_ipa in lex.irregular_forms.items():
@@ -231,7 +231,11 @@ class ReverseIndex(BaseModel):
     ) -> list[CandidateReading]:
         """Return exact surface_map hits plus verified lazy multi-slot stem decompositions (C1-6)."""
         hits = list(self.surface_map.get(surface_norm, []))
-        if hits or not self.stem_map or not surface_norm:
+        has_lazy_pars = any(
+            par.estimated_cell_count() > _EAGER_INDEX_CELL_LIMIT
+            for par in source.paradigms.values()
+        )
+        if (hits and not has_lazy_pars) or not self.stem_map or not surface_norm:
             return hits
 
         unicase = source.phonology.capitalisation == "none"
@@ -240,11 +244,15 @@ class ReverseIndex(BaseModel):
             n = unicodedata.normalize("NFC", s)
             return n if unicase else n.lower()
 
-        seen: set[tuple[str, str, tuple[tuple[str, str], ...]]] = set()
-        results: list[CandidateReading] = []
+        seen: set[tuple[str, str, tuple[tuple[str, str], ...]]] = {
+            (r.lexeme_id, r.concept_id, tuple(sorted(r.features.items()))) for r in hits
+        }
+        results: list[CandidateReading] = list(hits)
 
         for par in source.paradigms.values():
-            if not par.affixes:
+            if not par.affixes and not par.stem_mutations:
+                continue
+            if hits and par.estimated_cell_count() <= _EAGER_INDEX_CELL_LIMIT:
                 continue
             pref_slots: dict[int, list[tuple[str, dict[str, str]]]] = {}
             suf_slots: dict[int, list[tuple[str, dict[str, str]]]] = {}
@@ -279,34 +287,48 @@ class ReverseIndex(BaseModel):
             pref_order = [pref_slots[k] for k in sorted(pref_slots.keys(), reverse=True)]
             suf_order = [suf_slots[k] for k in sorted(suf_slots.keys(), reverse=True)]
 
+            def _add_verified_stem_reading(sr: StemReading, feats: dict[str, str]) -> None:
+                if sr.pos != par.pos or sr.inflection_class != par.inflection_class:
+                    return
+                lx = source.lexicon.get(sr.lexeme_id)
+                if lx is None:
+                    return
+                merged_f = {**sr.inherent_features, **feats}
+                inf_ipa, _ = par.inflect(lx, merged_f, word_gen=source.phonology.word_gen)
+                acc = resolve_cell_accent(lx, merged_f, par, source.phonology.prosody)
+                if _norm(render_lexeme_surface(source, lx, merged_f, inf_ipa, accent=acc)) != surface_norm:
+                    return
+                sig = (sr.lexeme_id, sr.concept_id, tuple(sorted(merged_f.items())))
+                if sig in seen:
+                    return
+                seen.add(sig)
+                results.append(
+                    CandidateReading(
+                        lexeme_id=sr.lexeme_id,
+                        concept_id=sr.concept_id,
+                        pos=sr.pos,
+                        features=merged_f,
+                        frequency=sr.frequency,
+                    )
+                )
+
             def _verify_stem(stem_str: str, feats: dict[str, str]) -> None:
                 cands = self.stem_map.get(stem_str)
-                if not cands:
-                    return
-                for sr in cands:
-                    if sr.pos != par.pos or sr.inflection_class != par.inflection_class:
-                        continue
-                    lx = source.lexicon.get(sr.lexeme_id)
-                    if lx is None:
-                        continue
-                    merged_f = {**sr.inherent_features, **feats}
-                    inf_ipa, _ = par.inflect(lx, merged_f)
-                    acc = resolve_cell_accent(lx, merged_f, par, source.phonology.prosody)
-                    if _norm(render_lexeme_surface(source, lx, merged_f, inf_ipa, accent=acc)) != surface_norm:
-                        continue
-                    sig = (sr.lexeme_id, sr.concept_id, tuple(sorted(merged_f.items())))
-                    if sig in seen:
-                        continue
-                    seen.add(sig)
-                    results.append(
-                        CandidateReading(
-                            lexeme_id=sr.lexeme_id,
-                            concept_id=sr.concept_id,
-                            pos=sr.pos,
-                            features=merged_f,
-                            frequency=sr.frequency,
-                        )
-                    )
+                if cands:
+                    for sr in cands:
+                        _add_verified_stem_reading(sr, feats)
+                elif par.stem_mutations:
+                    from strangelang_translate.models.stem_mutations import invert_stem_mutation_candidates
+
+                    cands_ipa_sm = source.phonology.orthography_to_ipa_candidates(stem_str, max_candidates=4)
+                    for p_seq in cands_ipa_sm:
+                        for sm in par.stem_mutations:
+                            if any(k in feats and feats[k] != v for k, v in sm.features.items()):
+                                continue
+                            for base_ipa in invert_stem_mutation_candidates(p_seq, sm):
+                                base_key = _norm(source.phonology.ipa_to_orthography(base_ipa))
+                                for sr in self.stem_map.get(base_key, []):
+                                    _add_verified_stem_reading(sr, {**feats, **sm.features})
 
             def _peel_redup(cur: str, feats: dict[str, str]) -> None:
                 _verify_stem(cur, feats)
@@ -364,9 +386,28 @@ class ReverseIndex(BaseModel):
 
             budget = [0]
 
+            def _dedup_sorted_slot(slot_rules: list[tuple[str, dict[str, str]]]) -> list[tuple[str, dict[str, str]]]:
+                seen_r: set[tuple[str, tuple[tuple[str, str], ...]]] = set()
+                non_empty: list[tuple[str, dict[str, str]]] = []
+                empty: list[tuple[str, dict[str, str]]] = []
+                for ao, af in slot_rules:
+                    key_r = (ao, tuple(sorted(af.items())))
+                    if key_r in seen_r:
+                        continue
+                    seen_r.add(key_r)
+                    if ao:
+                        non_empty.append((ao, af))
+                    else:
+                        empty.append((ao, af))
+                non_empty.sort(key=lambda x: len(x[0]), reverse=True)
+                return non_empty + empty
+
+            pref_order = [_dedup_sorted_slot(s) for s in pref_order]
+            suf_order = [_dedup_sorted_slot(s) for s in suf_order]
+
             def _peel_suf(slot_idx: int, cur: str, feats: dict[str, str]) -> None:
                 budget[0] += 1
-                if budget[0] > 400:
+                if budget[0] > 2000:
                     return
                 if slot_idx >= len(suf_order):
                     _peel_infixes(cur, feats)
@@ -385,7 +426,7 @@ class ReverseIndex(BaseModel):
 
             def _peel_pref(slot_idx: int, cur: str, feats: dict[str, str]) -> None:
                 budget[0] += 1
-                if budget[0] > 400:
+                if budget[0] > 2000:
                     return
                 if slot_idx >= len(pref_order):
                     _peel_suf(0, cur, feats)
@@ -614,14 +655,26 @@ class ConlangAnalyser:
                                 cands = c_hit
                                 stripped_clitic_feats.setdefault(wi_tok, {}).update(cl.features)
                                 break
-                    elif cl.placement == "endoclitic":
+                    elif cl.placement in {"endoclitic", "mesoclitic"}:
                         token_mid = f"{sep}{cl_orth}{sep}"
-                        if token_mid in w_clean:
+                        if sep and token_mid in w_clean:
                             stripped_w = w_clean.replace(token_mid, "", 1)
                             c_hit = idx.lookup_candidates(stripped_w, source)
                             if c_hit:
                                 cands = c_hit
                                 stripped_clitic_feats.setdefault(wi_tok, {}).update(cl.features)
+                                break
+                        elif not sep and cl_orth:
+                            idx_m = w_clean.find(cl_orth, 1)
+                            while idx_m != -1 and idx_m + len(cl_orth) < len(w_clean):
+                                stripped_w = w_clean[:idx_m] + w_clean[idx_m + len(cl_orth) :]
+                                c_hit = idx.lookup_candidates(stripped_w, source)
+                                if c_hit:
+                                    cands = c_hit
+                                    stripped_clitic_feats.setdefault(wi_tok, {}).update(cl.features)
+                                    break
+                                idx_m = w_clean.find(cl_orth, idx_m + 1)
+                            if cands:
                                 break
             # Suffixaufnahme outer-case peeling (E3-2): strip stacked outer case after Gen suffix
             if not cands and source.syntax.suffixaufnahme:
@@ -698,13 +751,17 @@ class ConlangAnalyser:
         best_verb_score = -1.0
         for i, cands in enumerate(per_tok_cands):
             for c in cands:
-                if c.pos == "VERB" and not c.is_analytic_marker:
+                if c.pos == "VERB" and (
+                    not c.is_analytic_marker
+                    or c.is_analytic_marker.startswith(("Posture=", "Exist="))
+                ):
                     v_score = c.frequency + (1.0 if len(cands) == 1 else 0.0)
                     if v_score > best_verb_score:
                         best_verb_score = v_score
                         verb_idx = i
         has_overt_verb = any(
-            c.pos == "VERB" and not c.is_analytic_marker
+            c.pos == "VERB"
+            and (not c.is_analytic_marker or c.is_analytic_marker.startswith(("Posture=", "Exist=")))
             for cands in per_tok_cands
             for c in cands
         )
@@ -722,12 +779,38 @@ class ConlangAnalyser:
         np_roles: dict[int, str] = {}
 
         for i, cands in enumerate(per_tok_cands):
-            if i == verb_idx:
-                continue
             marker_cands = [c for c in cands if c.is_analytic_marker]
-            if not marker_cands or (len(cands) > len(marker_cands) and any(c.pos in {"NOUN", "VERB"} for c in cands)):
+            if i == verb_idx:
+                for mc in marker_cands:
+                    if mc.is_analytic_marker == "Exist=Pos":
+                        verb_extra_feats["Exist"] = "Pos"
+                    elif mc.is_analytic_marker == "Exist=Neg":
+                        verb_extra_feats["Exist"] = "Neg"
+                        verb_extra_feats["Polarity"] = "Neg"
                 continue
-            mk = marker_cands[0].is_analytic_marker or ""
+            if not marker_cands:
+                # Standalone adpositions (e.g. on|ADP, at|ADP) attach to adjacent NP even when not mapped to Role=*
+                adp_cand = next((c for c in cands if c.pos == "ADP"), None)
+                if adp_cand is not None and not any(c.pos in {"NOUN", "VERB", "ADJ"} for c in cands):
+                    step_r = 1 if source.syntax.adposition_order == "preposition" else -1
+                    target_n = i + step_r
+                    while 0 <= target_n < len(raw_words) and target_n in absorbed:
+                        target_n += step_r
+                    if 0 <= target_n < len(raw_words):
+                        adp_lem = adp_cand.concept_id.split("|", 1)[0].lower()
+                        np_roles[target_n] = "Location"
+                        if adp_lem in {"in", "at", "on", "to", "for", "from", "with", "of", "than"}:
+                            np_extra_feats.setdefault(target_n, {})["Prep"] = adp_lem
+                        absorbed.add(i)
+                continue
+            # Prefer dedicated grammar markers in their canonical slots even if a content homophone exists
+            mk_cand = marker_cands[0]
+            mk = mk_cand.is_analytic_marker or ""
+            _is_slot_grammar = mk.startswith((
+                "Polarity=", "Role=", "Definiteness=", "Poss=", "PossClf=", "Discourse=", "InfoStruct=", "Specificity="
+            ))
+            if len(cands) > len(marker_cands) and any(c.pos in {"NOUN", "VERB"} for c in cands) and not _is_slot_grammar:
+                continue
             if mk.startswith("Polarity="):
                 verb_extra_feats["Polarity"] = mk.split("=", 1)[1]
                 absorbed.add(i)
@@ -831,11 +914,14 @@ class ConlangAnalyser:
                         np_roles[poss_n] = "Possessor"
                         absorbed.add(i)
             elif mk.startswith("Role="):
-                target_n = i + 1 if source.syntax.adposition_order == "preposition" else i - 1
+                step_r = 1 if source.syntax.adposition_order == "preposition" else -1
+                target_n = i + step_r
+                while 0 <= target_n < len(raw_words) and target_n in absorbed:
+                    target_n += step_r
                 if 0 <= target_n < len(raw_words):
                     np_roles[target_n] = mk.split("=", 1)[1]
                     # Preserve specific preposition lemma (in/at/on/...) when available (B1-23)
-                    adp_cid = marker_cands[0].concept_id
+                    adp_cid = mk_cand.concept_id
                     if adp_cid.endswith("|ADP"):
                         adp_lemma = adp_cid.split("|", 1)[0]
                         if adp_lemma in {"in", "at", "on", "to", "for", "from", "with", "of", "than"}:
@@ -1011,7 +1097,10 @@ class ConlangAnalyser:
                 )
                 if not h_has_poss3 and not h_is_const and source.syntax.possession_locus != "zero":
                     continue
-                p_i = h_i - 1 if source.syntax.genitive_order == "possessor_possessed" else h_i + 1
+                step_p = -1 if source.syntax.genitive_order == "possessor_possessed" else 1
+                p_i = h_i + step_p
+                while 0 <= p_i < len(raw_words) and p_i in absorbed:
+                    p_i += step_p
                 if p_i not in core_args or p_i in already_moved or p_i in poss_indices:
                     continue
                 if _is_anaphor(p_i):
@@ -1068,7 +1157,11 @@ class ConlangAnalyser:
                     n1_num = chosen_readings[c1].features.get("Number")
                     agreement_ties = (v_num == n0_num) == (v_num == n1_num)
                     if agreement_ties and len(core_args) == 2 and c0_case == "Nom":
-                        s_before_o = source.syntax.clause_order.index("S") < source.syntax.clause_order.index("O")
+                        s_before_o = (
+                            source.syntax.clause_order.index("S") < source.syntax.clause_order.index("O")
+                            if ("S" in source.syntax.clause_order and "O" in source.syntax.clause_order)
+                            else True
+                        )
                         opt_a = AmbiguityOption(
                             option_id="order=S_first",
                             label=f"'{raw_words[c0]}' is Subject, '{raw_words[c1]}' is Object",
@@ -1095,7 +1188,11 @@ class ConlangAnalyser:
                                 )
                             )
                 syn_tag = tags.get("clause:syncretism")
-                s_before_o = source.syntax.clause_order.index("S") < source.syntax.clause_order.index("O")
+                s_before_o = (
+                    source.syntax.clause_order.index("S") < source.syntax.clause_order.index("O")
+                    if ("S" in source.syntax.clause_order and "O" in source.syntax.clause_order)
+                    else True
+                )
                 if syn_tag == "order=O_first" or (syn_tag is None and not s_before_o):
                     obj_orig, nsubj_orig = c0, c1
                 else:
@@ -1122,7 +1219,15 @@ class ConlangAnalyser:
                 None,
             )
             prev_sc = next(
-                (k for k in reversed(preceding) if chosen_readings[k].pos == "SCONJ" and k >= (verb_idx if verb_idx < ev_idx else 0)),
+                (
+                    k
+                    for k in reversed(preceding)
+                    if (
+                        chosen_readings[k].pos == "SCONJ"
+                        or chosen_readings[k].concept_id.split("|", 1)[0].lower() in {"that", "when", "if", "because"}
+                    )
+                    and k >= (verb_idx if verb_idx < ev_idx else 0)
+                ),
                 None,
             )
             prev_rel = next(
@@ -1216,9 +1321,16 @@ class ConlangAnalyser:
                 head_id = orig_to_new.get(host_orig, new_root)
                 dep_rel = "nummod" if host_orig != verb_idx else "obl"
             elif orig in adj_indices:
-                target_noun = orig + 1 if source.syntax.adj_noun_order == "adj_noun" else orig - 1
-                head_id = orig_to_new.get(target_noun, new_root)
-                dep_rel = "amod"
+                step_a = 1 if source.syntax.adj_noun_order == "adj_noun" else -1
+                target_noun = orig + step_a
+                while 0 <= target_noun < len(raw_words) and target_noun in absorbed:
+                    target_noun += step_a
+                if target_noun in core_args or target_noun in obl_args or target_noun in poss_indices:
+                    head_id = orig_to_new.get(target_noun, new_root)
+                    dep_rel = "amod"
+                else:
+                    head_id = new_root
+                    dep_rel = "acomp"
             elif orig in det_indices:
                 host_orig = _find_host_noun(
                     orig, prefer_before=(source.syntax.det_noun_order == "noun_det")
@@ -1311,11 +1423,25 @@ class ConlangAnalyser:
                 root_tok_ref.concept_id = "be|VERB"
             appl_role = _appl_role_map.get(root_tok_ref.features.get("Voice", ""))
             if appl_role:
-                for tk in ir_tokens:
-                    if tk.head_id == new_root and tk.dep_rel == "obj" and not tk.semantic_role:
-                        tk.dep_rel = "obl"
-                        tk.semantic_role = appl_role
-                        break
+                unmarked_obl = next(
+                    (
+                        tk
+                        for tk in ir_tokens
+                        if tk.head_id == new_root
+                        and tk.dep_rel == "obl"
+                        and not tk.semantic_role
+                        and tk.pos in {"NOUN", "PRON", "PROPN"}
+                    ),
+                    None,
+                )
+                if unmarked_obl is not None:
+                    unmarked_obl.semantic_role = appl_role
+                else:
+                    for tk in ir_tokens:
+                        if tk.head_id == new_root and tk.dep_rel == "obj" and not tk.semantic_role:
+                            tk.dep_rel = "obl"
+                            tk.semantic_role = appl_role
+                            break
 
         # Reconstruct pronominal nmod:poss from head-marking PossPerson/PossNumber affixes (N1-1)
         _poss_pron_by_pn = {

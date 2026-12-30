@@ -216,6 +216,13 @@ _LATIN_ANCHOR: dict[str, str] = {
     "ʘ": "p", "ǀ": "c", "ǃ": "q", "ǂ": "t", "‼": "q", "ǁ": "x",
     "ʡ": "q", "ʜ": "h", "ʢ": "c", "ɺ": "l", "ɫ": "l",
     "k͡p": "k", "ɡ͡b": "g", "ŋ͡m": "m", "ɧ": "s",
+    # ExtIPA & Para-IPA segments (Phase 4 Tier 3)
+    "ɩ": "i", "ɷ": "u", "ɼ": "r", "ɿ": "i", "ʅ": "i", "ʠ": "q",
+    "ʩ": "f", "ʪ": "l", "ʫ": "l", "ʬ": "p", "ʭ": "t", "ʮ": "u", "ʯ": "u",
+    "ꞎ": "l", "ꞯ": "q",
+    "𝼀": "f", "𝼁": "g", "𝼂": "g", "𝼃": "k", "𝼄": "l", "𝼅": "l", "𝼆": "l",
+    "𝼇": "n", "𝼈": "l", "𝼋": "q", "𝼌": "q", "𝼍": "c", "𝼎": "c", "𝼏": "x",
+    "ȶ": "t", "ȡ": "d", "ȵ": "n", "ȴ": "l", "ƛ": "l", "λ": "l",
     "a": "a", "ɑ": "a", "ɐ": "a", "æ": "a", "ʌ": "a",
     "e": "e", "ɛ": "e", "ə": "e", "ɜ": "e", "ɘ": "e",
     "i": "i", "ɪ": "i", "ɨ": "i",
@@ -398,6 +405,18 @@ def _collides(
     return None
 
 
+def _is_raw_ipa_grapheme(grapheme: str) -> bool:
+    """Return True if *grapheme* contains non-Latin raw IPA codepoints."""
+    for ch in unicodedata.normalize("NFD", grapheme):
+        cp = ord(ch)
+        if cp <= 0x024F:
+            continue
+        if 0x0300 <= cp <= 0x036F or 0x1E00 <= cp <= 0x1EFF:
+            continue
+        return True
+    return False
+
+
 def _latin_anchor_for_phone(phone: str) -> str:
     if phone in _LATIN_ANCHOR:
         return _LATIN_ANCHOR[phone]
@@ -427,6 +446,9 @@ def _pick_candidate(
         cand = unicodedata.normalize("NFC", raw_cand)
         if style == "ascii_only" and any(ord(ch) >= 128 for ch in cand):
             reasons.append(f"'{cand}' is non-ASCII")
+            continue
+        if _is_raw_ipa_grapheme(cand):
+            reasons.append(f"'{cand}' contains raw IPA codepoint")
             continue
         ch_err = _channel_violation(
             cand, is_vowel=is_vowel, prosody_diacritics_active=prosody_diacritics_active
@@ -460,12 +482,33 @@ def _pick_candidate(
         fallback_pool.append(anchor + "^")
         if apostrophe_free and "'" not in used_norms:
             fallback_pool.append(anchor + "'")
-        fallback_pool.extend([anchor + "`", anchor + "^^", anchor + "^`", anchor + "`^"])
+        fallback_pool.extend([anchor + "`", anchor + "^^", anchor + "^`", anchor + "`^", anchor + "``"])
         # Double-letter modifiers from unassigned pool if everything single collided
         for mod1 in ("x", "q", "c", "z"):
             fallback_pool.append(anchor + mod1 + "h")
-        for n_rep in range(3, 8):
+        for n_rep in range(3, 12):
             fallback_pool.append(anchor + "^" * n_rep)
+            fallback_pool.append(anchor + "`" * n_rep)
+            fallback_pool.append(anchor + "~" * (n_rep - 2))
+            fallback_pool.append(anchor + "^" * (n_rep - 1) + "`")
+        for mod_ch in ("^", "`", "~", "'", '"', "!"):
+            if mod_ch == "'" and not apostrophe_free:
+                continue
+            cand_mc = anchor + mod_ch
+            if cand_mc not in fallback_pool:
+                fallback_pool.append(cand_mc)
+        # Extended ASCII marker pairs when all 171 segments share one anchor (e.g. lateral /l/)
+        for m1 in ("^", "`", "~"):
+            for m2 in ("^", "`", "~", "_"):
+                cand_2a = anchor + m1 + m2
+                if cand_2a not in fallback_pool:
+                    fallback_pool.append(cand_2a)
+        for m1 in ("^", "`", "~"):
+            for m2 in ("^", "`", "~", "_"):
+                for m3 in ("^", "`", "~", "_"):
+                    cand_3a = anchor + m1 + m2 + m3
+                    if cand_3a not in fallback_pool:
+                        fallback_pool.append(cand_3a)
     elif is_vowel and prosody_diacritics_active:
         # Channel C below-base marks first so Channel B stays exclusively reserved for prosody
         for mark in _CHANNEL_C_POOL:
@@ -491,8 +534,9 @@ def _pick_candidate(
         if capitalisation == "none":
             fallback_pool.append(anchor.upper())
         # Two-mark clean Latin diacritic fallback only after all 16 single marks
-        for m1 in ("\u030c", "\u0302", "\u0308"):
-            for m2 in ("\u0323", "\u0327"):
+        # (1 Channel-B above mark + 1 Channel-C below mark — strictly obeys 4-channel CSP)
+        for m1 in ("\u030c", "\u0302", "\u0308", "\u0301", "\u0300", "\u0307", "\u030a", "\u0304"):
+            for m2 in ("\u0323", "\u0327", "\u0328", "\u0331"):
                 cand_2 = unicodedata.normalize("NFC", anchor + m1 + m2)
                 if cand_2 not in fallback_pool:
                     fallback_pool.append(cand_2)
@@ -539,7 +583,8 @@ def _decompose_phone(phone: str, engine: FeatureEngine) -> tuple[str, dict[str, 
     if seg.offglide:
         base_clean = base_clean + seg.offglide
     feats = {
-        "long": seg.length in {"long", "overlong"},
+        "long": seg.length == "long",
+        "overlong": seg.length == "overlong",
         "nasalised": "nasalised" in seg.modifiers,
         "sg": "sg" in seg.modifiers and base_clean not in {"h", "ɦ"},
         "palatalised": "palatalised" in seg.modifiers,
@@ -624,6 +669,23 @@ def _compose_modified_grapheme(
             g = g + "!"
         else:
             g = g + "'"
+    if is_vowel and feats.get("overlong"):
+        vlen_strat = strategies.get("vowel_length", "macron")
+        n_strat = strategies.get("nasalisation", "tilde")
+        nas_mark = "\u0328" if prosody_active else "\u0303"
+        if feats.get("nasalised") and n_strat == "tilde":
+            if vlen_strat == "doubled":
+                return unicodedata.normalize("NFC", g + nas_mark) + g + g
+            if vlen_strat == "colon":
+                return unicodedata.normalize("NFC", g + nas_mark) + "::"
+            return unicodedata.normalize("NFC", g + nas_mark + "\u0304") + g
+        if vlen_strat == "doubled":
+            return unicodedata.normalize("NFC", g + g + g)
+        if vlen_strat == "colon":
+            return unicodedata.normalize("NFC", g + "::")
+        if style == "diacritic_compact":
+            return unicodedata.normalize("NFC", g + "\u0304") + ":"
+        return unicodedata.normalize("NFC", g + "\u0304") + g
     if is_vowel and feats.get("long"):
         vlen_strat = strategies.get("vowel_length", "macron")
         n_strat = strategies.get("nasalisation", "tilde")
@@ -1525,8 +1587,8 @@ def resolve_orthography(
     # Any remaining exotic consonants
     for c in base_consonants:
         if c not in assigned:
-            static_cand = _DEFAULT_IPA_TO_ORTHO.get(c, c)
-            cands = [static_cand, c] if static_cand != c else [c]
+            static_cand = _DEFAULT_IPA_TO_ORTHO.get(c, "")
+            cands = [static_cand] if static_cand and not _is_raw_ipa_grapheme(static_cand) else []
             cand, src, why = _pick(c, cands)
             _record(c, cand, src, f"consonant mapping ({why})")
 
@@ -1628,19 +1690,20 @@ def resolve_orthography(
 
     for v in base_vowels:
         if v not in assigned and v not in assigned_zone_vowels:
-            static_v = _DEFAULT_IPA_TO_ORTHO.get(v, v)
-            cands = [static_v, v] if static_v != v else [v]
+            static_v = _DEFAULT_IPA_TO_ORTHO.get(v, "")
+            cands = [static_v] if static_v and not _is_raw_ipa_grapheme(static_v) else []
             cand, src, why = _pick(v, cands)
             _record(v, cand, src, f"vowel mapping ({why})")
 
     # ── Phase 3: Contrastive Suprasegmentals & Secondary Features ──────────────────────
     feature_strategies: dict[str, str] = {}
 
-    # 1. Vowel length (ː)
+    # 1. Vowel length (ː / ːː)
     long_vowels = [
         (p, b, f)
         for p, (b, f) in decomposed_inv
-        if f["long"] and b in bv_set and _has_unmarked_pair(b, f, "long")
+        if (f["long"] and b in bv_set and _has_unmarked_pair(b, f, "long"))
+        or (f.get("overlong") and b in bv_set)
     ]
     if long_vowels:
         # Fix B1-15: avoid macron whenever ANY above-base prosody diacritics are active
@@ -1874,6 +1937,15 @@ def resolve_orthography(
             if strat_key not in feature_strategies or not _has_unmarked_pair(bp, feats, "long"):
                 active_feats["long"] = False
                 omitted.append(feat_label)
+        if feats.get("overlong"):
+            is_vowel_ol = bp in bv_set or bool(eng.get_features(bp).get("syl"))
+            if is_vowel_ol:
+                if "vowel_length" not in feature_strategies:
+                    active_feats["overlong"] = False
+                    omitted.append("overlong")
+            else:
+                active_feats["overlong"] = False
+                active_feats["long"] = True
         if feats["nasalised"] and (
             "nasalisation" not in feature_strategies or not _has_unmarked_pair(bp, feats, "nasalised")
         ):
@@ -1918,6 +1990,12 @@ def resolve_orthography(
             )
             continue
 
+        # Distinct diacritic-bearing base segments (e.g. p̪, t̼, θ̠, ʡ̆) must not collide with bare base
+        if not omitted and not any(active_feats.values()) and p != bp and bp in assigned:
+            cand_d, src_d, why_d = _pick(p, [])
+            _record(p, cand_d, src_d, f"distinct diacritic segment ({why_d})")
+            continue
+
         # Support ASCII q for labialised kʷ only if 'q' is neither assigned nor reserved
         if (
             style == "ascii_only"
@@ -1942,12 +2020,20 @@ def resolve_orthography(
             prosody_active=prosody_active,
         )
         # Fix B1-13: collision-check EVERY stacked/modified output against ALL assigned graphemes
-        def _has_collision(cand_g: str) -> bool:
+        # (including phonotactic sequence collisions such as k̊h == /kʷ/+/h/).
+        def _has_exact_collision(cand_g: str) -> bool:
             cn = _norm_for_case(cand_g, capitalisation)
             return any(
                 k != p and _norm_for_case(v, capitalisation) == cn
                 for k, v in assigned.items()
             )
+
+        def _has_collision(cand_g: str) -> bool:
+            if active_feats.get("long") and not is_vowel:
+                # Geminate consonants (e.g. kʷː -> kkw, tʲː -> tty) intentionally double the base;
+                # only treat exact grapheme duplicates as collisions here.
+                return _has_exact_collision(cand_g)
+            return _collides(cand_g, p, assigned, phono, eng, capitalisation) is not None
 
         if _has_collision(rendered) or (
             _channel_violation(
@@ -2021,7 +2107,7 @@ def resolve_orthography(
                     break
             else:
                 for ac in alt_candidates:
-                    if not _has_collision(ac):
+                    if not _has_exact_collision(ac):
                         rendered = ac
                         break
 
@@ -2152,7 +2238,17 @@ def render_unlisted_phone(
         "labialisation",
         "ascii_apostrophe" if resolved.style == "ascii_only" else "ring_above",
     )
-    return _compose_modified_grapheme(base_graph, feats, eff_strats, resolved.style)
+    return _compose_modified_grapheme(
+        base_graph,
+        feats,
+        eff_strats,
+        resolved.style,
+        is_vowel=is_vowel,
+        prosody_active=bool(
+            phonology.prosody.effective_orthography_marking() == "diacritics"
+        )
+        and is_vowel,
+    )
 
 
 def detect_rule_collisions(

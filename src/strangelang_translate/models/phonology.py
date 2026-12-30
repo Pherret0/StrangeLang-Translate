@@ -6,6 +6,7 @@ import json
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
@@ -446,7 +447,7 @@ CLICK_ACCOMPANIMENTS: tuple[tuple[str, str, str, str], ...] = (
     ("breathy", "Breathy Voiced", "ɡ͡", "ʱ"),
     ("uvular_vl", "Uvular Voiceless", "q͡", ""),
     ("uvular_vd", "Uvular Voiced", "ɢ͡", ""),
-    ("affricated", "Affricated /k͜x/", "", "x"),
+    ("affricated", "Affricated /k͜x/", "", "\u0361x"),
 )
 
 
@@ -691,6 +692,8 @@ class PhonotacticsProfile(BaseModel):
             self.allow_vowel_hiatus,
             self.allow_s_clusters,
             self.allow_harmonic_clusters,
+            self.allow_obstruent_nuclei,
+            self.onset_weight,
         )
 
     def has_constraints(self) -> bool:
@@ -711,6 +714,8 @@ class PhonotacticsProfile(BaseModel):
                 self.allow_vowel_hiatus is False,
                 self.allow_s_clusters,
                 self.allow_harmonic_clusters,
+                self.allow_obstruent_nuclei,
+                self.onset_weight != "none",
             ]
         )
 
@@ -1231,8 +1236,8 @@ class FeatureEngine:
             }
             | set(_TONE_FEATURE_KEYS)
         )
-        self._features_cache: dict[str, dict[str, bool]] = {}
-        self._apply_cache: dict[tuple[str, tuple[tuple[str, bool], ...]], str] = {}
+        self._features_lru = lru_cache(maxsize=8192)(self._compute_features_proxy)
+        self._apply_lru = lru_cache(maxsize=8192)(self._apply_features_tuple)
 
     @staticmethod
     def normalise_feature_name(name: str) -> str:
@@ -1275,13 +1280,31 @@ class FeatureEngine:
             ipa_tone_style="chao", include_prosody=True
         )
 
-    def _get_features_cached(self, phone: str) -> dict[str, bool]:
-        cached = self._features_cache.get(phone)
-        if cached is not None:
-            return cached
+    def _get_features_cached(self, phone: str) -> MappingProxyType[str, bool]:
+        return self._features_lru(phone)
+
+    def _compute_features_proxy(self, phone: str) -> MappingProxyType[str, bool]:
         seg = parse_segment(phone)
         lookup_key = seg.feature_lookup_key
         base_entry = self._table.get(lookup_key)
+        click_overlay: dict[str, bool] = {}
+        if base_entry is None and len(seg.parts) == 2:
+            e0 = self._table.get(normalise_ipa_symbol(seg.parts[0]))
+            e1 = self._table.get(normalise_ipa_symbol(seg.parts[1]))
+            if e1 is not None and bool(e1.get("click")):
+                base_entry = e1
+                if e0 is not None:
+                    for ck in ("voi", "nas", "uvular", "dorsal", "velar", "sg", "breathy"):
+                        if e0.get(ck):
+                            click_overlay[ck] = True
+            elif e0 is not None and bool(e0.get("click")):
+                base_entry = e0
+                click_overlay["affricate"] = True
+                click_overlay["delrel"] = True
+                if e1 is not None:
+                    for ck in ("dorsal", "velar", "uvular"):
+                        if e1.get(ck):
+                            click_overlay[ck] = True
         if base_entry is None and len(seg.parts) == 1:
             base_entry = self._table.get(normalise_ipa_symbol(seg.parts[0]))
         if base_entry is None and seg.parts:
@@ -1293,6 +1316,8 @@ class FeatureEngine:
             feats = {k: False for k in self._all_feature_keys}
         else:
             feats = {k: bool(v) for k, v in base_entry.items() if k != "rank"}
+        if click_overlay:
+            feats.update(click_overlay)
 
         # Ensure extended keys always exist
         for k in self._all_feature_keys:
@@ -1362,10 +1387,7 @@ class FeatureEngine:
         feats["liquid"] = bool(
             feats.get("son") and feats.get("cons") and not feats.get("nas") and not feats.get("syl")
         )
-        if len(self._features_cache) >= 8192:
-            self._features_cache.clear()
-        self._features_cache[phone] = feats
-        return feats
+        return MappingProxyType(feats)
 
     def get_features(self, phone: str) -> dict[str, bool]:
         """Return full boolean feature vector for an IPA phone."""
@@ -1382,16 +1404,11 @@ class FeatureEngine:
 
     def apply_features(self, phone: str, mutations: dict[str, bool]) -> str:
         """Apply feature mutations to a phone, returning the closest canonical IPA phone."""
-        norm_muts = {self.normalise_feature_name(k): v for k, v in mutations.items()}
-        cache_key = (phone, tuple(sorted(norm_muts.items())))
-        cached_res = self._apply_cache.get(cache_key)
-        if cached_res is not None:
-            return cached_res
-        res = self._apply_features_uncached(phone, norm_muts)
-        if len(self._apply_cache) >= 8192:
-            self._apply_cache.clear()
-        self._apply_cache[cache_key] = res
-        return res
+        norm_muts = tuple(sorted((self.normalise_feature_name(k), v) for k, v in mutations.items()))
+        return self._apply_lru(phone, norm_muts)
+
+    def _apply_features_tuple(self, phone: str, norm_muts_tuple: tuple[tuple[str, bool], ...]) -> str:
+        return self._apply_features_uncached(phone, dict(norm_muts_tuple))
 
     def _apply_features_uncached(self, phone: str, norm_muts: dict[str, bool]) -> str:
         seg = parse_segment(phone)
@@ -2408,7 +2425,7 @@ class PhonologyConfig(BaseModel):
                         cands_seqs.extend((list(s), p) for s, p in sub_entries)
                     else:
                         nfd_s = unicodedata.normalize("NFD", stripped)
-                        if len(nfd_s) > 1 and nfd_s[0] in trie:
+                        if len(nfd_s) > 1 and (nfd_s[0],) in trie:
                             b0_str = nfd_s[0]
                             extra_m = nfd_s[1:]
                             for s, p in trie.get((b0_str,), []):

@@ -811,6 +811,7 @@ def _segment_to_flags_cached(seg: Segment) -> tuple[str, dict[str, bool], str]:
         "stress": seg.stress == "primary",
         "secondary_stress": seg.stress == "secondary",
         "long": seg.length in {"long", "overlong"},
+        "overlong": seg.length == "overlong",
         "half_long": seg.length == "half_long",
         "extra_short": seg.length == "extra_short",
         "nasalised": "nasalised" in seg.modifiers,
@@ -884,6 +885,11 @@ def flags_to_segment(base: str, flags: dict[str, bool], stress: str = "") -> Seg
         if flags["long"]:
             length = "long" if length != "overlong" else "overlong"
         elif length in {"long", "overlong"}:
+            length = ""
+    if "overlong" in flags:
+        if flags["overlong"]:
+            length = "overlong"
+        elif length == "overlong":
             length = ""
     if flags.get("half_long"):
         length = "half_long"

@@ -35,18 +35,28 @@ INDETERMINATE_SYMBOLS: dict[str, str] = {
     "\u25ef": "Indeterminate segment",
     "\u24b8": "Indeterminate consonant",
     "\u24cb": "Indeterminate vowel",
+    "\u24c5": "Indeterminate plosive",
+    "\u24bb": "Indeterminate fricative",
+    "\u24c3": "Indeterminate nasal",
+    "\u24c7": "Indeterminate rhotic/liquid",
+    "\u24c8": "Indeterminate sibilant/syllable",
+    "\u24c1": "Indeterminate lateral",
+    "\u24bc": "Indeterminate glide",
+    "\u24cc": "Indeterminate word",
 }
 
-_WRAPPER_CHARS: frozenset[str] = frozenset({"{", "}", "(", ")", "\u25ef", "\u24b8", "\u24cb"})
+_WRAPPER_CHARS: frozenset[str] = frozenset(
+    {"{", "}", "(", ")"} | set(INDETERMINATE_SYMBOLS.keys())
+)
 
 _VOQS_SPAN_RE = re.compile(
-    r"\{(?P<open>[A-Za-zŁ][\u0300-\u036f\u1ab0-\u1aff]*)\s+(?P<body>.*?)\s+(?P<close>[A-Za-zŁ][\u0300-\u036f\u1ab0-\u1aff]*)\}"
+    r"\{(?P<open>[A-Za-zŁ][\u0300-\u036f\u1ab0-\u1aff]*[1-3!]*(?:!)?)\s+(?P<body>.*?)\s+(?P<close>[A-Za-zŁ][\u0300-\u036f\u1ab0-\u1aff]*[1-3!]*(?:!)?)\}"
 )
 _TOKEN_ANNOTATION_RE = re.compile(
     r"(?P<unint>\(\(.*?\)\))"
     r"|(?P<pause>\(\.+\))"
     r"|(?P<uncertain>\([^()\s]+\))"
-    r"|(?P<indet>[\u25ef\u24b8\u24cb])"
+    r"|(?P<indet>[\u25ef\u24b8\u24cb\u24c5\u24bb\u24c3\u24c7\u24c8\u24c1\u24bc\u24cc])"
 )
 
 
@@ -161,7 +171,11 @@ def parse_extipa_transcription(text: str) -> ParsedTranscription:
         close_code = match.group("close")
         body = match.group("body").strip()
         if open_code == close_code:
-            label = VOQS_QUALITY_CODES.get(open_code, f"VoQS {open_code}")
+            base_code = open_code.rstrip("!123")
+            label = VOQS_QUALITY_CODES.get(
+                open_code,
+                VOQS_QUALITY_CODES.get(base_code, f"VoQS {open_code}"),
+            )
             spans.append(
                 TranscriptionSpan(
                     kind="voqs",

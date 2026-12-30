@@ -73,6 +73,32 @@ _BODY_PART_TALLY_POINTS: tuple[str, ...] = (
 )
 
 
+def _greedy_decompose_available(n: int, state: LanguageState) -> list[tuple[str, list[str], str]] | None:
+    """Greedily decompose positive integer *n* using available numeral lexemes in *state*."""
+    if n <= 0:
+        return None
+    direct = _lookup_num_lexeme(state, n)
+    if direct is not None:
+        return [direct]
+    available: list[tuple[int, tuple[str, list[str], str]]] = []
+    for k in sorted(_INT_TO_CONCEPT.keys(), reverse=True):
+        if 0 < k < n:
+            hit = _lookup_num_lexeme(state, k)
+            if hit is not None:
+                available.append((k, hit))
+    if not available:
+        return None
+    out: list[tuple[str, list[str], str]] = []
+    rem = n
+    for val, entry in available:
+        while rem >= val:
+            out.append(entry)
+            rem -= val
+        if rem == 0:
+            break
+    return out if rem == 0 else None
+
+
 def compose_numeral_value(
     n: int,
     base: str,
@@ -86,25 +112,29 @@ def compose_numeral_value(
             cands = state.find_lexemes_by_concept(f"{pt}|NOUN") or state.find_lexemes_by_concept(
                 f"{pt.replace('opposite_', '')}|NOUN"
             )
-            if cands:
+            if cands and cands[0].ipa:
                 return [(cands[0].concepts[0], list(cands[0].ipa), f"TALLY.{n}.{pt.upper()}")]
-            # Fallback to deterministic synthetic tally marker label when anatomical lexeme absent
             hit = _lookup_num_lexeme(state, n)
-            return [hit] if hit else [(f"{pt}|NOUN", [], f"TALLY.{n}.{pt.upper()}")]
+            if hit is not None and hit[1]:
+                return [hit]
+            # Never return empty IPA; fall back to greedy decomposition from available numerals
+            return _greedy_decompose_available(n, state)
         # Above 27: base-27 recursive decomposition
         q27, r27 = divmod(n, 27)
         parts_out: list[tuple[str, list[str], str]] = []
         if q27 > 0:
             sub_q = compose_numeral_value(q27, "body_part_tally", state, subtype="Card")
-            if sub_q:
-                parts_out.extend(sub_q)
+            if not sub_q:
+                return _greedy_decompose_available(n, state)
+            parts_out.extend(sub_q)
             base_hit = compose_numeral_value(27, "body_part_tally", state, subtype="Card")
             if base_hit:
                 parts_out.extend(base_hit)
         if r27 > 0:
             sub_r = compose_numeral_value(r27, "body_part_tally", state, subtype="Card")
-            if sub_r:
-                parts_out.extend(sub_r)
+            if not sub_r:
+                return _greedy_decompose_available(n, state)
+            parts_out.extend(sub_r)
         return parts_out or None
 
     if base == "restricted_1_2_many":
@@ -143,9 +173,13 @@ def compose_numeral_value(
     resolved: list[tuple[str, list[str], str]] = []
     for unit in parts_n:
         item = _lookup_num_lexeme(state, unit)
-        if item is None:
+        if item is not None:
+            resolved.append(item)
+            continue
+        sub = _greedy_decompose_available(unit, state)
+        if sub is None:
             return None
-        resolved.append(item)
+        resolved.extend(sub)
 
     if subtype != "Card" and resolved:
         last_cid, last_ipa, last_gloss = resolved[-1]
