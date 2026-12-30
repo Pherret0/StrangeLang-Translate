@@ -81,7 +81,7 @@ sha256sum -c SHA256SUMS.txt
 # Windows (PowerShell)
 gpg --import .\KEYS.asc
 gpg --verify .\SHA256SUMS.txt.asc .\SHA256SUMS.txt
-Get-FileHash ".\StrangeLang Translate_0.3.0_x64-setup.exe" -Algorithm SHA256
+Get-FileHash ".\StrangeLang Translate_0.4.0_x64-setup.exe" -Algorithm SHA256
 ```
 
 ---

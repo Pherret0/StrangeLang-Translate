@@ -1,6 +1,6 @@
 [package]
 name = "strangelang-translate-desktop"
-version = "0.3.0"
+version = "0.4.0"
 description = "Offline-capable StrangeLang Translate Desktop App (BSD-3-Clause)"
 authors = ["Ellie Strange"]
 edition = "2021"

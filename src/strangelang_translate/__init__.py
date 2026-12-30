@@ -1,3 +1,3 @@
 """Open-source read-only package root for strangelang_translate."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
