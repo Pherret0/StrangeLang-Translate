@@ -274,10 +274,142 @@ _COMPOUND_PROPENSITY: dict[str, float] = {
 }
 
 
+def compute_base_zipf_weight(
+    phone: str,
+    engine: FeatureEngine | None = None,
+) -> float:
+    """Compute the naturalistic cross-linguistic Zipf baseline weight for a single phone."""
+    eng = engine or get_feature_engine()
+    base, flags, _ = eng.split_phone(phone)
+    feats = eng.get_features(phone)
+    seg = parse_segment(phone)
+    rank = eng.get_rank(phone)
+
+    if feats.get("diphthong") or seg.is_diphthong:
+        w = 0.90
+        if flags.get("overlong"):
+            w *= 0.25
+        elif flags.get("long"):
+            w *= 0.45
+        elif flags.get("half_long") or flags.get("extra_short"):
+            w *= 0.55
+        if flags.get("nasalised"):
+            w *= 0.40
+        if flags.get("breathy") or flags.get("creaky"):
+            w *= 0.45
+        return max(0.01, w)
+
+    if feats.get("syl"):
+        if base in {"a", "i", "u"}:
+            w = 4.2
+        elif base in {"e", "o"}:
+            w = 3.0
+        elif base in {"ə", "ɛ", "ɔ", "ɪ", "ʊ"}:
+            w = 1.8
+        elif feats.get("front") and feats.get("round"):
+            w = 0.85
+        else:
+            w = 1.3
+        if rank >= 8:
+            w *= 0.45
+        elif rank == 2 and base not in {"ə", "ɛ", "ɔ", "ɪ", "ʊ"}:
+            w *= 0.80
+        if flags.get("overlong"):
+            w *= 0.25
+        elif flags.get("long"):
+            w *= 0.45
+        elif flags.get("half_long") or flags.get("extra_short"):
+            w *= 0.55
+        if flags.get("nasalised"):
+            w *= 0.40
+        if flags.get("breathy") or flags.get("creaky"):
+            w *= 0.45
+        if flags.get("rhoticised"):
+            w *= 0.50
+        return max(0.01, w)
+
+    # Consonant baseline
+    if base in {"t", "n", "s", "k", "m", "p", "l", "r", "ɾ", "ɹ"}:
+        w = 3.8
+    elif base in {"d", "b", "ɡ", "g", "j", "w", "h", "f", "v", "z"}:
+        w = 2.4
+    elif feats.get("nas"):
+        w = 2.2
+    elif feats.get("stop") and not feats.get("voi"):
+        w = 2.3
+    elif feats.get("stop") and feats.get("voi"):
+        w = 1.7
+    elif feats.get("fricative"):
+        w = 1.4
+    elif feats.get("affricate"):
+        w = 0.9
+    else:
+        w = 1.2
+
+    is_click = bool(feats.get("click"))
+    is_implosive = bool(feats.get("implosive"))
+    is_uvul_phar_epi = bool(
+        feats.get("uvular") or feats.get("pharyngeal") or feats.get("epiglottal")
+    )
+    is_retroflex = bool(feats.get("retroflex"))
+
+    if is_click:
+        w *= 0.25
+    if is_implosive:
+        w *= 0.35
+    if flags.get("ejective") or feats.get("ejective"):
+        w *= 0.35
+    if is_uvul_phar_epi:
+        w *= 0.45
+    if is_retroflex:
+        w *= 0.55
+
+    if not is_click and not is_implosive:
+        if rank >= 8:
+            w *= 0.55 if is_uvul_phar_epi else 0.30
+        elif rank == 3 and not is_uvul_phar_epi:
+            w *= 0.45
+        elif rank == 2 and not is_uvul_phar_epi and not is_retroflex:
+            w *= 0.75
+
+    if flags.get("sg") or "\u02b0" in phone:
+        w *= 0.45
+    if flags.get("palatalised"):
+        w *= 0.45
+    if flags.get("labialised"):
+        w *= 0.50
+    if flags.get("velarised"):
+        w *= 0.50
+    if flags.get("pharyngealised"):
+        w *= 0.45
+    if flags.get("breathy") or flags.get("creaky"):
+        w *= 0.45
+    if flags.get("long"):
+        w *= 0.50
+    if seg.pre_gesture:
+        w *= 0.50
+    if any(
+        flags.get(k)
+        for k in (
+            "dentolabial",
+            "fortis",
+            "lenis",
+            "whistled",
+            "ingressive",
+            "nasal_escape",
+            "velopharyngeal_friction",
+        )
+    ):
+        w *= 0.45
+    return max(0.01, w)
+
+
 def compute_zipf_weights(
     phones: list[str],
     overrides: dict[str, float] | None = None,
     engine: FeatureEngine | None = None,
+    *,
+    mode: Literal["multiplier", "override"] = "multiplier",
 ) -> list[tuple[str, float]]:
     """Compute naturalistic cross-linguistic phoneme frequency weights using FeatureEngine."""
     if not phones:
@@ -286,62 +418,13 @@ def compute_zipf_weights(
     ov = overrides or {}
     out: list[tuple[str, float]] = []
     for p in phones:
-        base, flags, _ = eng.split_phone(p)
-        feats = eng.get_features(p)
-        w = 1.0
-        if feats.get("syl"):
-            if base in {"a", "i", "u"}:
-                w = 4.2
-            elif base in {"e", "o"}:
-                w = 3.0
-            elif base in {"ə", "ɛ", "ɔ", "ɪ", "ʊ"}:
-                w = 1.8
-            elif feats.get("front") and feats.get("round"):
-                w = 0.85
+        w = compute_base_zipf_weight(p, eng)
+        val = ov.get(p)
+        if val is not None:
+            if mode == "override":
+                w = max(0.01, float(val))
             else:
-                w = 1.3
-            if flags.get("long"):
-                w *= 0.45
-            if flags.get("nasalised"):
-                w *= 0.4
-        else:
-            if base in {"t", "n", "s", "k", "m", "p", "l", "r", "ɾ", "ɹ"}:
-                w = 3.8
-            elif base in {"d", "b", "g", "j", "w", "h", "f", "v", "z"}:
-                w = 2.4
-            elif feats.get("nas"):
-                w = 2.2
-            elif feats.get("stop") and not feats.get("voi"):
-                w = 2.3
-            elif feats.get("stop") and feats.get("voi"):
-                w = 1.7
-            elif feats.get("fricative"):
-                w = 1.4
-            elif feats.get("affricate"):
-                w = 0.9
-            else:
-                w = 1.2
-            if flags.get("sg") or "\u02b0" in p:
-                w *= 0.45
-            if flags.get("palatalised"):
-                w *= 0.45
-            if flags.get("labialised"):
-                w *= 0.5
-            if flags.get("ejective") or feats.get("ejective"):
-                w *= 0.35
-            if feats.get("implosive"):
-                w *= 0.35
-            if feats.get("click"):
-                w *= 0.25
-            if feats.get("uvular") or feats.get("pharyngeal"):
-                w *= 0.45
-            if feats.get("retroflex"):
-                w *= 0.55
-            if flags.get("long"):
-                w *= 0.5
-        mult = ov.get(p)
-        if mult is not None:
-            w = max(0.01, float(mult) * w)
+                w = max(0.01, float(val) * w)
         out.append((p, max(0.01, w)))
     return out
 
@@ -686,6 +769,7 @@ def generate_syllable(
     max_co = 2 if pt.max_coda is None else int(pt.max_coda)
     wg = phonology.word_gen or WordGenConfig()
     overrides = wg.phoneme_weights
+    w_mode = wg.phoneme_weight_mode
 
     vowels = allowed_vowels or list(phonology.vowels) or ["a", "e", "i", "o", "u"]
     cons = allowed_consonants if allowed_consonants is not None else list(phonology.consonants)
@@ -721,11 +805,11 @@ def generate_syllable(
             pool_to_use = [c for c in (preferred_onsets or []) if c in onset_pool]
             if not pool_to_use or rng.random() < 0.25:
                 pool_to_use = onset_pool
-            w_pool = compute_zipf_weights(pool_to_use, overrides, eng)
+            w_pool = compute_zipf_weights(pool_to_use, overrides, eng, mode=w_mode)
             if on_len == 1:
                 onset = [_weighted_choice(rng, w_pool)]
             else:
-                all_w = compute_zipf_weights(onset_pool, overrides, eng)
+                all_w = compute_zipf_weights(onset_pool, overrides, eng, mode=w_mode)
                 for _ in range(12):
                     cand = [_weighted_choice(rng, w_pool)] + [
                         _weighted_choice(rng, all_w) for _ in range(on_len - 1)
@@ -740,15 +824,20 @@ def generate_syllable(
     v_pool = [v for v in (preferred_vowels or []) if v in vowels]
     if not v_pool or rng.random() < 0.20:
         v_pool = list(vowels)
-    w_v_pool = compute_zipf_weights(v_pool, overrides, eng)
+    w_v_pool = compute_zipf_weights(v_pool, overrides, eng, mode=w_mode)
     if phonology.diphthongs:
         v_pool_set = set(v_pool)
         for dp in phonology.diphthongs:
             ds = parse_segment(dp)
             head_v = ds.parts[0] if ds.parts else ""
             if not v_pool_set or head_v in v_pool_set or any(v.startswith(head_v) for v in v_pool):
-                d_w = float(overrides.get(dp, 0.45 * 2.0))
-                w_v_pool.append((dp, max(0.05, d_w)))
+                base_d = compute_base_zipf_weight(dp, eng)
+                val_d = overrides.get(dp)
+                if val_d is not None:
+                    d_w = float(val_d) if w_mode == "override" else base_d * float(val_d)
+                else:
+                    d_w = base_d
+                w_v_pool.append((dp, max(0.01, d_w)))
     if pt.allow_obstruent_nuclei and cons and rng.random() < 0.25:
         obstr_pool = [c for c in cons if eng.matches(c, {"cont": True}) or eng.matches(c, {"stop": True})] or list(cons)
         nuc = rng.choice(obstr_pool)
@@ -778,11 +867,11 @@ def generate_syllable(
             c_use = [c for c in (preferred_codas or []) if c in coda_pool]
             if not c_use or rng.random() < 0.25:
                 c_use = coda_pool
-            w_pool = compute_zipf_weights(c_use, overrides, eng)
+            w_pool = compute_zipf_weights(c_use, overrides, eng, mode=w_mode)
             if co_len == 1:
                 coda = [_weighted_choice(rng, w_pool)]
             else:
-                all_w = compute_zipf_weights(coda_pool, overrides, eng)
+                all_w = compute_zipf_weights(coda_pool, overrides, eng, mode=w_mode)
                 for _ in range(12):
                     cand = [_weighted_choice(rng, w_pool)] + [
                         _weighted_choice(rng, all_w) for _ in range(co_len - 1)
@@ -891,8 +980,8 @@ def synthesise_word_phones(
         # Classic CV-CV nursery / onomatopoeic reduplication (e.g. mama, papa, baba)
         on_cands = pref_onsets or onset_pool
         v_cands = [v for v in (pref_vowels or []) if v in harm_vowels] or harm_vowels
-        c_pick = _weighted_choice(rng, compute_zipf_weights(on_cands, wg.phoneme_weights, eng))
-        v_pick = _weighted_choice(rng, compute_zipf_weights(v_cands, wg.phoneme_weights, eng))
+        c_pick = _weighted_choice(rng, compute_zipf_weights(on_cands, wg.phoneme_weights, eng, mode=wg.phoneme_weight_mode))
+        v_pick = _weighted_choice(rng, compute_zipf_weights(v_cands, wg.phoneme_weights, eng, mode=wg.phoneme_weight_mode))
         if phonology.prosody.register_complexes:
             v_pick = apply_register_complex(v_pick, rng.choice(phonology.prosody.register_complexes), eng)
         elif phonology.prosody.system == "tone" and phonology.prosody.tones:
@@ -930,7 +1019,7 @@ def synthesise_word_phones(
             if phones and syl and phones[-1] == syl[0] and not eng.matches(syl[0], {"syl": True}):
                 alts = [c for c in onset_pool if c != phones[-1]]
                 if alts:
-                    syl[0] = _weighted_choice(rng, compute_zipf_weights(alts, wg.phoneme_weights, eng))
+                    syl[0] = _weighted_choice(rng, compute_zipf_weights(alts, wg.phoneme_weights, eng, mode=wg.phoneme_weight_mode))
             phones.extend(syl)
             prev_coda = bool(syl) and not eng.matches(syl[-1], {"syl": True})
 
@@ -1160,9 +1249,9 @@ def synthesise_affix_phones(
     coda_pool = [c for c in cons if c not in set(pt.disallowed_codas)]
     wg = phonology.word_gen or WordGenConfig()
 
-    w_v = compute_zipf_weights(vowels, wg.phoneme_weights, eng)
-    w_on = compute_zipf_weights(onset_pool, wg.phoneme_weights, eng) if onset_pool else []
-    w_co = compute_zipf_weights(coda_pool, wg.phoneme_weights, eng) if coda_pool else []
+    w_v = compute_zipf_weights(vowels, wg.phoneme_weights, eng, mode=wg.phoneme_weight_mode)
+    w_on = compute_zipf_weights(onset_pool, wg.phoneme_weights, eng, mode=wg.phoneme_weight_mode) if onset_pool else []
+    w_co = compute_zipf_weights(coda_pool, wg.phoneme_weights, eng, mode=wg.phoneme_weight_mode) if coda_pool else []
 
     for attempt in range(48):
         roll = rng.random()

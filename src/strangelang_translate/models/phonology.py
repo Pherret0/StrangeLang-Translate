@@ -1280,6 +1280,17 @@ class FeatureEngine:
             ipa_tone_style="chao", include_prosody=True
         )
 
+    def get_rank(self, symbol: str) -> int:
+        """Return cross-linguistic rarity rank from ipa_features.json (default 1)."""
+        base = self.split_phone(symbol)[0]
+        entry = self._table.get(base)
+        if not entry:
+            seg = parse_segment(symbol)
+            entry = self._table.get(seg.feature_lookup_key)
+        if not entry:
+            return 1
+        return int(entry.get("rank", 1))
+
     def _get_features_cached(self, phone: str) -> MappingProxyType[str, bool]:
         return self._features_lru(phone)
 
@@ -1770,6 +1781,7 @@ class WordGenConfig(BaseModel):
     min_syllables: int = 1
     max_syllables: int = 3
     phoneme_weights: dict[str, float] = Field(default_factory=dict)
+    phoneme_weight_mode: Literal["multiplier", "override"] = "multiplier"
     morph_type: Literal[
         "isolating", "agglutinative", "fusional", "polysynthetic", "templatic"
     ] = "agglutinative"
